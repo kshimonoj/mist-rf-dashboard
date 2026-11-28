@@ -188,6 +188,7 @@ def test_saved_rows_column_kinds_cover_every_column(analyzed):
     assert set(body["enum_choices"]) <= set(RESULT_COLUMNS)
     assert body["enum_choices"]["回復状況"] == list(analysis.STATUS_ORDER)
     assert body["enum_choices"]["周辺AP判定"] == list(analysis.VERDICT_ORDER)
+    assert body["enum_choices"]["検知理由"] == list(analysis.REASON_ORDER)
 
 
 # ---------------------------------------------------------------------------
@@ -387,6 +388,7 @@ def test_download_ignores_filters(analyzed):
         text = filtered.content.decode("utf-8-sig")
         header, *body = [line for line in text.splitlines() if line.strip()]
         assert header.split(",") == list(RESULT_COLUMNS)
+        assert len(header.split(",")) == 31 and header.split(",")[-1] == "検知理由"
         assert len(body) == len(EXPECTED_AP_NAMES)
         for ap_name in EXPECTED_AP_NAMES:
             assert ap_name in text

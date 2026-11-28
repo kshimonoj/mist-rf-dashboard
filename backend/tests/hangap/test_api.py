@@ -218,6 +218,11 @@ def test_simultaneous_posts_start_only_one_job(api_client, monkeypatch):
     ({"to": "not-a-time"}, "to"),
     ({"min_zero_samples": -5}, "min_zero_samples"),
     ({"min_zero_samples": 1.5}, "min_zero_samples"),
+    ({"high_traffic_rule": "false"}, "high_traffic_rule"),
+    ({"high_traffic_rule": 0}, "high_traffic_rule"),
+    ({"min_zero_samples_high_traffic": 0}, "min_zero_samples_high_traffic"),
+    ({"min_zero_samples_high_traffic": 2.5}, "min_zero_samples_high_traffic"),
+    ({"high_traffic_clients": -1}, "high_traffic_clients"),
     ({"gap_factor": -1}, "gap_factor"),
     ({"max_distance_m": -25}, "max_distance_m"),
     ({"neighbor_count": -1}, "neighbor_count"),
@@ -261,6 +266,13 @@ def test_empty_body_uses_cli_defaults(api_client):
 
     assert defaults.min_zero_samples == cli_args.min_zero_samples
     assert defaults.min_zero_duration is None and cli_args.min_zero_duration is None
+    assert defaults.high_traffic_rule is True and cli_args.high_traffic_rule is True
+    assert defaults.min_zero_samples_high_traffic == cli_args.min_zero_samples_high_traffic
+    assert defaults.high_traffic_clients == cli_args.high_traffic_clients
+    off_args = cli.build_parser().parse_args(
+        ["analyze", "dummy", "--out", "dummy_out", "--no-high-traffic-rule"]
+    )
+    assert off_args.high_traffic_rule is False
     assert defaults.event_window == analysis.parse_duration(cli_args.event_window, "--event-window")
     assert defaults.exodus_threshold == cli_args.exodus_threshold
     assert defaults.gap_factor == cli_args.gap_factor
@@ -634,6 +646,28 @@ def test_parameters_are_actually_applied(api_client):
 
     windowed = _analyze(client, {"from": "2026-01-01 09:00", "to": "2026-01-01 10:02"})
     assert windowed["summary"]["detected_intervals"] == 0
+
+
+def test_high_traffic_parameters_and_detection_reason_summary(api_client):
+    """短縮閾値の指定が分析条件に反映され、検知理由の内訳が summary に載ること。"""
+    client, logs_dir = api_client
+    _write_hang_logs(logs_dir)
+
+    default = _analyze(client, {})
+    summary = default["summary"]
+    assert list(summary["detection_reason"]) == list(analysis.REASON_ORDER)
+    assert sum(summary["detection_reason"].values()) == summary["detected_intervals"]
+    assert "high_traffic=on" in summary["condition_text"]
+    assert "検知理由:" in summary["result_summary_text"]
+
+    off = _analyze(client, {"high_traffic_rule": False})
+    assert "high_traffic=off" in off["summary"]["condition_text"]
+
+    tuned = _analyze(
+        client, {"min_zero_samples_high_traffic": 4, "high_traffic_clients": 12}
+    )
+    assert "min_zero_samples_high_traffic=4" in tuned["summary"]["condition_text"]
+    assert "high_traffic_clients=12" in tuned["summary"]["condition_text"]
 
 
 # ---------------------------------------------------------------------------

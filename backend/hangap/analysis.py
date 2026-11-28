@@ -49,6 +49,9 @@ VERDICT_ORDER: tuple[str, ...] = (
     neighbors.VERDICT_UNKNOWN,
 )
 
+#: 検知理由（排他。detector 側の優先順位の順）
+REASON_ORDER: tuple[str, ...] = detector.REASON_ORDER
+
 
 # ---------------------------------------------------------------------------
 # 例外
@@ -102,6 +105,9 @@ class AnalysisParams:
     sites: tuple[str, ...] | None = None
     min_zero_samples: int = detector.DEFAULT_MIN_ZERO_SAMPLES
     min_zero_duration: pd.Timedelta | None = None
+    high_traffic_rule: bool = detector.DEFAULT_HIGH_TRAFFIC_RULE
+    min_zero_samples_high_traffic: int = detector.DEFAULT_MIN_ZERO_SAMPLES_HIGH_TRAFFIC
+    high_traffic_clients: float = detector.DEFAULT_HIGH_TRAFFIC_CLIENTS
     event_window: pd.Timedelta = field(
         default_factory=lambda: pd.Timedelta(detector.DEFAULT_EVENT_WINDOW)
     )
@@ -226,6 +232,12 @@ def condition_text(params: AnalysisParams, n_files: int, sites_text: str | None 
         if params.min_zero_duration is not None
         else f"min_zero_samples={params.min_zero_samples}"
     )
+    high_traffic_desc = (
+        f"high_traffic=on（min_zero_samples_high_traffic={params.min_zero_samples_high_traffic} / "
+        f"high_traffic_clients={params.high_traffic_clients:g}）"
+        if params.high_traffic_rule
+        else "high_traffic=off"
+    )
     # 窓を指定したら窓内のサンプルだけで分析する。その帰結（窓の先頭で始まる区間が
     # 検出されない）は毎回起きるので、警告ではなく分析条件の説明として添える。
     window_note = (
@@ -236,7 +248,7 @@ def condition_text(params: AnalysisParams, n_files: int, sites_text: str | None 
     return (
         f"分析条件: 対象サイト={sites_text if sites_text is not None else fmt_sites(params.sites)} / "
         f"窓 {fmt_window(params.window_start, params.window_end)}{window_note} / "
-        f"{zero_desc} / "
+        f"{zero_desc} / {high_traffic_desc} / "
         f"event_window={fmt_td(params.event_window)} / exodus_threshold={params.exodus_threshold} / "
         f"gap_factor={params.gap_factor} / 入力ファイル数={n_files} / "
         f"neighbor_count={params.neighbor_count} / max_distance_m={params.max_distance_m:g} / "
@@ -276,6 +288,10 @@ def format_result_summary(df: pd.DataFrame) -> str:
         lines.append("周辺AP判定:")
         for verdict in VERDICT_ORDER:
             lines.append(f"  {verdict}: {int(verdicts.get(verdict, 0))}")
+        reasons = df[detector.REASON_COLUMN].value_counts()
+        lines.append("検知理由:")
+        for reason in REASON_ORDER:
+            lines.append(f"  {reason}: {int(reasons.get(reason, 0))}")
     return "\n".join(lines)
 
 
@@ -403,6 +419,9 @@ def run_analysis(
             window_end=p.window_end,
             min_zero_samples=p.min_zero_samples,
             min_zero_duration=p.min_zero_duration,
+            high_traffic_rule=p.high_traffic_rule,
+            min_zero_samples_high_traffic=p.min_zero_samples_high_traffic,
+            high_traffic_clients=p.high_traffic_clients,
             event_window=p.event_window,
             log_save_interval=p.log_save_interval,
             exodus_threshold=p.exodus_threshold,

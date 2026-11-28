@@ -387,7 +387,7 @@ def test_rf_neighbors_do_not_change_the_verdict(tmp_path, tmp_path_factory):
 
 
 def test_core_columns_are_unchanged(tmp_path):
-    """既存 22 列の名前と順序が変わっていないこと（周辺AP列は末尾に足すだけ）。"""
+    """既存 22 列の名前と順序が変わっていないこと（周辺AP列・検知理由は末尾に足すだけ）。"""
     expected = (
         "ap_name", "site_name", "区間番号", "AP内区間数", "ゼロ直前時刻", "直前clients",
         "直後clients（回復時）", "ゼロ開始", "ゼロ終了", "連続ゼロ回数", "回復状況", "回復時刻",
@@ -397,7 +397,7 @@ def test_core_columns_are_unchanged(tmp_path):
     )
     assert CORE_RESULT_COLUMNS == expected
     assert RESULT_COLUMNS[: len(expected)] == expected
-    assert RESULT_COLUMNS[len(expected):] == neighbors.NEIGHBOR_COLUMNS
+    assert RESULT_COLUMNS[len(expected):] == (*neighbors.NEIGHBOR_COLUMNS, "検知理由")
 
     df = _detect(tmp_path, _site_rows())
     assert list(df.columns) == list(RESULT_COLUMNS)

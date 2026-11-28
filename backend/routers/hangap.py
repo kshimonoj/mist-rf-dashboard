@@ -31,7 +31,7 @@ from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import FileResponse
 
 from hangap import analysis, archive, sites as log_sites, table
-from hangap.detector import RESULT_COLUMNS
+from hangap.detector import REASON_COLUMN, RESULT_COLUMNS
 from utils import fmt_dt
 
 router = APIRouter(prefix="/api/hangap", tags=["hangap"])
@@ -62,6 +62,7 @@ STATUS_FAILED = "failed"
 _BODY_FIELDS: frozenset[str] = frozenset({
     "from", "to", "sites",
     "min_zero_samples", "min_zero_duration", "event_window_minutes",
+    "high_traffic_rule", "min_zero_samples_high_traffic", "high_traffic_clients",
     "exodus_threshold", "gap_factor", "neighbor_count", "max_distance_m",
     "neighbor_client_threshold", "truncated_warn_ratio",
 })
@@ -336,6 +337,7 @@ def _build_summary(res: analysis.AnalysisResult, meta: analysis.Meta) -> dict[st
     total = len(df)
     counts = df["回復状況"].value_counts()
     verdicts = df["周辺AP判定"].value_counts()
+    reasons = df[REASON_COLUMN].value_counts()
 
     return {
         "detected_intervals": total,
@@ -343,6 +345,8 @@ def _build_summary(res: analysis.AnalysisResult, meta: analysis.Meta) -> dict[st
         "recovery_status": {s: int(counts.get(s, 0)) for s in analysis.STATUS_ORDER},
         # 周辺AP判定の内訳
         "neighbor_verdict": {v: int(verdicts.get(v, 0)) for v in analysis.VERDICT_ORDER},
+        # 検知理由の内訳（この列が無かった頃に保存した結果の json には無い）
+        "detection_reason": {r: int(reasons.get(r, 0)) for r in analysis.REASON_ORDER},
         "exodus_suspected": int(df["退場疑い"].sum()) if total else 0,
         "event_matched_intervals": (
             int((df["AP Event（±30分）"] == "あり").sum()) if total else 0
@@ -437,6 +441,15 @@ def _number(
     return value
 
 
+def _bool(body: dict[str, Any], key: str, default: bool) -> bool:
+    if body.get(key) is None:
+        return default
+    raw = body[key]
+    if not isinstance(raw, bool):  # "false" や 0 を真偽値として読み替えない
+        raise _bad_request(key, f"true / false で指定してください: {raw!r}")
+    return raw
+
+
 def _time(body: dict[str, Any], key: str) -> pd.Timestamp | None:
     if body.get(key) is None:
         return None
@@ -529,6 +542,16 @@ def _build_params(body: dict[str, Any] | None) -> analysis.AnalysisParams:
             _number(body, "min_zero_samples", d.min_zero_samples, integer=True, minimum=1)
         ),
         min_zero_duration=_min_zero_duration(body),
+        high_traffic_rule=_bool(body, "high_traffic_rule", d.high_traffic_rule),
+        min_zero_samples_high_traffic=int(
+            _number(
+                body, "min_zero_samples_high_traffic", d.min_zero_samples_high_traffic,
+                integer=True, minimum=1,
+            )
+        ),
+        high_traffic_clients=_number(
+            body, "high_traffic_clients", d.high_traffic_clients, minimum=0
+        ),
         event_window=pd.Timedelta(minutes=event_window_minutes),
         exodus_threshold=_number(body, "exodus_threshold", d.exodus_threshold),
         gap_factor=_number(body, "gap_factor", d.gap_factor, minimum=0),

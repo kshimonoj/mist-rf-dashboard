@@ -43,6 +43,7 @@ from .salt import (
 )
 from .schemas import (
     EVENT_LIST_SEPARATOR,
+    HANGAP_RESULT_KEYS,
     HANGAP_RESULT_TEXT_LITERALS,
     FileType,
     TransformType as T,
@@ -286,7 +287,7 @@ def pseudonymize_files(paths: Sequence[Path]) -> list[Output]:
         outputs: list[Output] = []
         for path in paths:
             item = _read(path)
-            if item.file_type.key == "hangap_result":
+            if item.file_type.key in HANGAP_RESULT_KEYS:
                 text = _transform_hangap_result(engine, item)
             else:
                 # ログ CSV は CLI とまったく同じ経路を通す（出力が食い違わないように）

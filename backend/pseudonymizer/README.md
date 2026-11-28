@@ -97,7 +97,8 @@ python -m pseudonymizer new_logs/ --out ~/pseudo-logs-2 \
 | `floormap_summary` | 8 | `floormap_*_manual_summary.csv` を含む |
 | `floormap_ap_detail` | 24 | フロア図上の AP ごとの生データ（座標・チャネル・電力等） |
 | `rf_neighbors` | 9 | RRM 隣接。1 行に AP が 2 台（観測側・被観測側）並ぶ |
-| `hangap_result` | 30 | Hang AP 分析結果 csv（列名は日本語。**xlsx は対象外**） |
+| `hangap_result` | 31 | Hang AP 分析結果 csv（列名は日本語。**xlsx は対象外**） |
+| `hangap_result_v1` | 30 | `検知理由` 列の追加前に保存した Hang AP 分析結果 csv |
 
 変換ルールは**グローバルな辞書 1 つ**（`schemas.COLUMN_RULES`）だけで定義し、
 種別ごとには「通す列のホワイトリスト」（`FileType.columns`）だけを持つ。
@@ -276,7 +277,8 @@ data/.pseudonym_map.json     # 0600
 
 分析結果は**列名も判定値も日本語**なので、leak check の「非 ASCII」規則をそのまま
 当てると必ず発火して 1 件も落とせない。そこで構造として現れる日本語だけを
-`schemas.HANGAP_RESULT_TEXT_LITERALS`（`回復` / `判定不能` / `実測なし` / `→` など）に
+`schemas.HANGAP_RESULT_TEXT_LITERALS`（`回復` / `判定不能` / `実測なし` / `→` /
+`検知理由` の 4 値 など）に
 列挙して除き、**残った非 ASCII は従来どおり違反として扱う**
 （`service.non_ascii_violations`）。施設名・SSID の変換漏れはここで止まる。
 

@@ -319,14 +319,23 @@ def test_scenario_f_ongoing_is_not_dropped(tmp_path):
 
 
 def test_scenario_g_below_threshold(tmp_path):
-    """ゼロが 4 サンプルだけ → 既定（5）では検出されない。"""
+    """ゼロが 4 サンプルだけ → 既存ルール（5）では検出されない。
+
+    直前clients が 5 あるので、既定（高トラフィック時の短縮閾値が有効）では
+    ``高トラフィック(直前)`` として拾われる。既存ルールだけの挙動は無効化して確認する。
+    """
     rows = ap_rows(1, [5] + [0] * 4 + [5] * 5)
-    assert run(tmp_path, rows).empty
+    assert run(tmp_path, rows, high_traffic_rule=False).empty
 
     # しきい値は設定可能
-    loose = run(tmp_path, rows, min_zero_samples=4)
+    loose = run(tmp_path, rows, min_zero_samples=4, high_traffic_rule=False)
     assert len(loose) == 1
     assert loose.iloc[0]["連続ゼロ回数"] == 4
+    assert loose.iloc[0]["検知理由"] == "連続ゼロ5回以上"
+
+    by_default = run(tmp_path, rows)
+    assert len(by_default) == 1
+    assert by_default.iloc[0]["検知理由"] == "高トラフィック(直前)"
 
 
 def test_min_zero_duration_takes_precedence(tmp_path):
@@ -337,8 +346,11 @@ def test_min_zero_duration_takes_precedence(tmp_path):
     by_duration = run(tmp_path, rows, min_zero_samples=100, min_zero_duration=timedelta(minutes=15))
     assert len(by_duration) == 1
 
-    # 時間が足りなければ、サンプル数を緩めても採用されない
-    strict = run(tmp_path, rows, min_zero_samples=1, min_zero_duration=timedelta(minutes=30))
+    # 時間が足りなければ、サンプル数を緩めても採用されない（既存ルールだけで見る）
+    strict = run(
+        tmp_path, rows, min_zero_samples=1, min_zero_duration=timedelta(minutes=30),
+        high_traffic_rule=False,
+    )
     assert strict.empty
 
 

@@ -69,6 +69,18 @@ def build_parser() -> _ArgumentParser:
                     default=detector.DEFAULT_MIN_ZERO_SAMPLES)
     p.add_argument("--min-zero-duration", metavar="DURATION", default=None,
                     help="例: 30m / 25min / 1h。指定時は --min-zero-samples より優先")
+    # 高トラフィック時の短縮閾値（既定で有効）
+    p.add_argument("--no-high-traffic-rule", dest="high_traffic_rule", action="store_false",
+                    default=detector.DEFAULT_HIGH_TRAFFIC_RULE,
+                    help="高トラフィック時の短縮閾値を無効にする（従来の連続ゼロ回数だけで採用）")
+    p.add_argument("--min-zero-samples-high-traffic", type=int,
+                    default=detector.DEFAULT_MIN_ZERO_SAMPLES_HIGH_TRAFFIC,
+                    help="直前/直後clients が --high-traffic-clients 以上なら、この連続ゼロ"
+                         f"サンプル数で採用する（既定 {detector.DEFAULT_MIN_ZERO_SAMPLES_HIGH_TRAFFIC}）")
+    p.add_argument("--high-traffic-clients", type=float,
+                    default=detector.DEFAULT_HIGH_TRAFFIC_CLIENTS,
+                    help="高トラフィックとみなす直前/直後clients の下限"
+                         f"（既定 {detector.DEFAULT_HIGH_TRAFFIC_CLIENTS}）")
     p.add_argument("--event-window", metavar="DURATION", default="30m")
     p.add_argument("--exodus-threshold", type=float,
                     default=detector.DEFAULT_EXODUS_THRESHOLD)
@@ -272,6 +284,9 @@ def run_analyze(args: argparse.Namespace) -> int:
             if args.min_zero_duration
             else None
         ),
+        high_traffic_rule=args.high_traffic_rule,
+        min_zero_samples_high_traffic=args.min_zero_samples_high_traffic,
+        high_traffic_clients=args.high_traffic_clients,
         event_window=analysis.parse_duration(args.event_window, "--event-window"),
         exodus_threshold=args.exodus_threshold,
         gap_factor=args.gap_factor,

@@ -27,7 +27,7 @@ from typing import Any, Iterable, Sequence
 
 import pandas as pd
 
-from .analysis import STATUS_ORDER, VERDICT_ORDER, ParamError, parse_time
+from .analysis import REASON_ORDER, STATUS_ORDER, VERDICT_ORDER, ParamError, parse_time
 from .detector import RESULT_COLUMNS
 
 # ---------------------------------------------------------------------------
@@ -64,6 +64,7 @@ BOOL_COLUMNS: tuple[str, ...] = ("退場疑い",)
 ENUM_CHOICES: dict[str, tuple[str, ...]] = {
     "回復状況": STATUS_ORDER,
     "周辺AP判定": VERDICT_ORDER,
+    "検知理由": REASON_ORDER,
 }
 
 
@@ -272,7 +273,7 @@ def apply_filters(df: pd.DataFrame, filters: Sequence[Filter]) -> pd.DataFrame:
 def read_result_csv(path: str | Path) -> pd.DataFrame:
     """保存済みの結果 csv を、実行中ジョブの結果と同じ dtype で読み戻す。
 
-    **再分析はしない。** 分析時に書き出した csv（``utf-8-sig`` / 全 30 列）を読み、
+    **再分析はしない。** 分析時に書き出した csv（``utf-8-sig`` / 全 31 列）を読み、
     :func:`detector._to_frame` と同じ型（時刻・Int64・float・bool・string）に揃える。
     型を揃えないと、同じ絞り込みが実行中ジョブの結果と保存済み結果で違う結果になる。
 

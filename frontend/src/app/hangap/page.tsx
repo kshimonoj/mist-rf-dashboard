@@ -35,6 +35,8 @@ const PHASE_LABELS: Record<HangapPhase, string> = {
  */
 const ADVANCED_FIELDS = [
   { key: "min_zero_samples", label: "連続ゼロ数", placeholder: "5" },
+  { key: "min_zero_samples_high_traffic", label: "連続ゼロ数(高トラフィック)", placeholder: "3" },
+  { key: "high_traffic_clients", label: "高トラフィック端末数", placeholder: "5" },
   { key: "event_window_minutes", label: "イベント窓(分)", placeholder: "30" },
   { key: "exodus_threshold", label: "退場判定しきい値", placeholder: "-0.5" },
   { key: "gap_factor", label: "gap factor", placeholder: "1.5" },
@@ -381,10 +383,11 @@ function SavedResultView({ row, onClose }: { row: HangapSavedResult; onClose: ()
         </button>
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4 mb-4">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 mb-4">
         <Stat label="検出区間数" value={row.detected_intervals} color="var(--cyan)" />
         <Breakdown title="回復状況" counts={row.recovery_status} />
         <Breakdown title="周辺AP判定" counts={row.neighbor_verdict} />
+        {row.detection_reason && <Breakdown title="検知理由" counts={row.detection_reason} />}
         <Stat label="退場疑い" value={row.exodus_suspected} />
         <Stat label="イベント該当区間" value={row.event_matched_intervals} />
       </div>
@@ -642,6 +645,8 @@ export default function HangApPage() {
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [advanced, setAdvanced] = useState<Record<AdvancedKey, string>>(EMPTY_ADVANCED);
+  /** 高トラフィック時の短縮閾値（既定で有効。外したときだけ false を送る） */
+  const [highTrafficRule, setHighTrafficRule] = useState(true);
   const [siteSelection, setSiteSelection] = useState<SiteSelection>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
@@ -785,6 +790,7 @@ export default function HangApPage() {
         }
         (body as Record<AdvancedKey, number>)[f.key] = n;
       }
+      if (!highTrafficRule) body.high_traffic_rule = false;
       const started = await startHangapAnalysis(body);
       if (started.conflict) {
         setConflict(started.message ?? "別の分析が実行中です。");
@@ -967,6 +973,17 @@ export default function HangApPage() {
                 />
               </label>
             ))}
+            <label
+              className="col-span-2 sm:col-span-4 flex items-center gap-2 text-xs"
+              style={{ color: "var(--text-muted)" }}
+            >
+              <input
+                type="checkbox"
+                checked={highTrafficRule}
+                onChange={(e) => setHighTrafficRule(e.target.checked)}
+              />
+              高トラフィック時の短縮閾値を使う（直前/直後の端末数が多い AP は、少ない連続ゼロ数でも検出）
+            </label>
             <p className="col-span-2 sm:col-span-4 text-xs" style={{ color: "var(--text-muted)" }}>
               空欄の項目は既定値（薄字）で分析します。実際に適用された条件は結果の「分析条件」に出ます。
             </p>
@@ -1063,10 +1080,11 @@ export default function HangApPage() {
       {/* 結果 */}
       {!viewingSaved && summary && job && (
         <>
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4 mb-4">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 mb-4">
             <Stat label="検出区間数" value={summary.detected_intervals} color="var(--cyan)" />
             <Breakdown title="回復状況" counts={summary.recovery_status} />
             <Breakdown title="周辺AP判定" counts={summary.neighbor_verdict} />
+            {summary.detection_reason && <Breakdown title="検知理由" counts={summary.detection_reason} />}
             <Stat label="退場疑い" value={summary.exodus_suspected} />
             <Stat label="イベント該当区間" value={summary.event_matched_intervals} />
           </div>

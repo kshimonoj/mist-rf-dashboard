@@ -292,6 +292,33 @@ unknown or mixed, use `min_zero_duration` (a time span) instead — it takes pre
 Ongoing intervals (`継続中`) and site-wide exodus candidates (`退場疑い=True`) are kept in the
 result on purpose; filtering is left to the caller.
 
+### Shorter threshold for high-traffic APs (`検知理由`)
+
+During a crowded event every nearby AP has clients, so the nearby-AP verdict passes almost every
+interval; the client count just before the drop (and the AP's peak) turned out to be the better
+signal. So, **on by default**, an interval that misses `min_zero_samples` is still reported when
+it has at least `min_zero_samples_high_traffic` (default 3) zero samples **and** either the
+client count before it or the one after it is at least `high_traffic_clients` (default 5).
+The start condition, truncation and gap handling are unchanged — this only decides which of
+the already-cut intervals are kept. Disable it with `high_traffic_rule=False`
+(CLI `--no-high-traffic-rule`, API `"high_traffic_rule": false`).
+
+The last column, `検知理由`, says which rule kept the row (mutually exclusive, first match wins):
+
+| Value | Condition |
+|---|---|
+| `連続ゼロ5回以上` | meets the regular rule (`min_zero_samples` / `min_zero_duration`; the label is fixed) |
+| `高トラフィック(直前)` | otherwise, clients before >= `high_traffic_clients` (wins when both sides qualify) |
+| `高トラフィック(直後)` | otherwise, clients after >= `high_traffic_clients` |
+| `高トラフィック(暫定)` | otherwise, there is no "after" yet (`継続中` / `打ち切り`), so the decision is deferred |
+
+`高トラフィック(暫定)` for a `継続中` interval gets settled by re-running over a wider window
+(it becomes `直後` or drops out). **For `打ち切り(欠測)` / `打ち切り(AP停止)` it never settles** —
+the interval is cut there, so there will never be a client count after it. The
+`min_zero_samples_high_traffic` threshold also counts samples, not time (3 samples are only
+1.5 minutes at a 30-second interval), and it stays sample-based even when `min_zero_duration`
+is given.
+
 ### Nearby APs are decided by distance, not by RF adjacency
 
 Without this, a zero-client interval cannot be told apart from "there simply was nobody there".
@@ -398,13 +425,13 @@ curl -s -X DELETE localhost:8008/api/hangap/jobs/<job_id>
 ```
 
 Result rows can be filtered per column with repeated `filter=<column>:<operator>:<value>`
-parameters. The operator depends on the column (`hangap.table` classifies every one of the 30
+parameters. The operator depends on the column (`hangap.table` classifies every one of the 31
 columns and the response returns that classification as `column_kinds` / `enum_choices`, so the
 UI never redefines it): `contains` for text, `in` for the columns with a fixed set of values
 (repeat it to select several — same column is OR), `min` / `max` for numbers, `from` / `to` for
 timestamps, `is` for booleans. Different columns are AND-ed, and filtering happens server-side so
 it composes with paging and sorting. **Downloads ignore filters entirely** — they return the file
-the analysis wrote, always all rows and all 30 columns.
+the analysis wrote, always all rows and all 31 columns.
 
 ```bash
 curl -s -G 'localhost:8008/api/hangap/jobs/<job_id>/result' \
@@ -413,7 +440,8 @@ curl -s -G 'localhost:8008/api/hangap/jobs/<job_id>/result' \
 ```
 
 The request body accepts the same conditions as the CLI (`from`, `to`, `sites`, `min_zero_samples`,
-`min_zero_duration`, `event_window_minutes`, `exodus_threshold`, `gap_factor`, `neighbor_count`,
+`min_zero_duration`, `high_traffic_rule`, `min_zero_samples_high_traffic`, `high_traffic_clients`,
+`event_window_minutes`, `exodus_threshold`, `gap_factor`, `neighbor_count`,
 `max_distance_m`, `neighbor_client_threshold`, `truncated_warn_ratio`); every field is optional
 and the defaults are the CLI's own. Both paths call `hangap.analysis`, so the downloaded files
 are byte-for-byte what the CLI writes — including the xlsx condition, warning and recovered-row

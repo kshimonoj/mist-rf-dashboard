@@ -26,6 +26,22 @@
    5 分間隔なら 25 分だが 30 秒間隔ではわずか 2.5 分にしかならない。
    間隔の異なる環境を見るときは ``min_zero_duration``（時間指定）を使うこと。
    指定された場合は ``min_zero_samples`` より優先される。
+
+高トラフィック時の短縮閾値（既定で有効。``high_traffic_rule=False`` で無効化）:
+- 既存ルール（``min_zero_samples`` / ``min_zero_duration``）を満たさない区間でも、
+  連続ゼロ回数が ``min_zero_samples_high_traffic``（既定 3）以上で、かつ
+  直前clients または 直後clients が ``high_traffic_clients``（既定 5）以上なら採用する。
+  混雑イベント中は周辺 AP もすべて端末を持つため周辺AP判定はほぼ全件を通してしまい、
+  直前clients / AP最大clients のほうが判断材料になる、という実測に基づく。
+- 直後clients が無い区間（継続中・打ち切り）は、直前clients が閾値未満でも
+  ``高トラフィック(暫定)`` として採用する。継続中は、より広い窓で分析し直せば
+  直後clients が判明して確定（``高トラフィック(直後)``）または除外になる。
+  **打ち切り(欠測)・打ち切り(AP停止) は区間がそこで切れるため、直後clients は
+  原理的に永久に確定しない。** 窓を広げても暫定のままである。
+- どのルールで採用したかは ``検知理由`` 列に出す（:data:`REASON_ORDER`）。
+  ``min_zero_samples_high_traffic`` も **サンプル数** であり、上の warning がそのまま当てはまる
+  （30 秒間隔なら 3 サンプルは 1.5 分）。``min_zero_duration`` を指定しても、この閾値は
+  サンプル数のまま適用される。
 """
 from __future__ import annotations
 
@@ -51,6 +67,15 @@ from .neighbors import (  # 再エクスポート（呼び出し側が neighbors
 #: 採用する連続ゼロの最小サンプル数（時間ではない。上の warning を参照）
 DEFAULT_MIN_ZERO_SAMPLES: int = 5
 
+#: 高トラフィック時の短縮閾値を適用するか（既定で有効）
+DEFAULT_HIGH_TRAFFIC_RULE: bool = True
+
+#: 高トラフィック時に採用する連続ゼロの最小サンプル数（これも時間ではない）
+DEFAULT_MIN_ZERO_SAMPLES_HIGH_TRAFFIC: int = 3
+
+#: 「高トラフィック」とみなす直前clients / 直後clients の下限
+DEFAULT_HIGH_TRAFFIC_CLIENTS: int = 5
+
 #: イベント相関の窓（ゼロ終了 ± この時間）
 DEFAULT_EVENT_WINDOW: timedelta = timedelta(minutes=30)
 
@@ -70,6 +95,27 @@ STATUS_RECOVERED = "回復"
 STATUS_ONGOING = "継続中"
 STATUS_CUT_GAP = "打ち切り(欠測)"
 STATUS_CUT_AP_DOWN = "打ち切り(AP停止)"
+
+# 検知理由（排他。上から順に判定する）。
+# 「連続ゼロ5回以上」は既存ルール（min_zero_samples / min_zero_duration）を満たしたことを表す
+# 固定の値で、min_zero_samples を変えても文言は変えない（「AP Event（±30分）」と同じ扱い）。
+REASON_LONG_ZERO = "連続ゼロ5回以上"
+REASON_HIGH_BEFORE = "高トラフィック(直前)"
+REASON_HIGH_AFTER = "高トラフィック(直後)"
+#: 直後clients が未確定（継続中・打ち切り）のため判定を保留した区間。
+#: 継続中は窓を広げて分析し直せば確定しうるが、打ち切り(欠測)・打ち切り(AP停止) は
+#: 区間がそこで切れているため **永久に確定しない**。
+REASON_HIGH_PROVISIONAL = "高トラフィック(暫定)"
+
+REASON_ORDER: tuple[str, ...] = (
+    REASON_LONG_ZERO,
+    REASON_HIGH_BEFORE,
+    REASON_HIGH_AFTER,
+    REASON_HIGH_PROVISIONAL,
+)
+
+#: 検知理由の列名
+REASON_COLUMN = "検知理由"
 
 #: 打ち切り(欠測)がこの割合を超えたら「結果が分析に耐えない」と警告する
 DEFAULT_TRUNCATED_WARN_RATIO: float = 0.3
@@ -102,8 +148,8 @@ CORE_RESULT_COLUMNS: tuple[str, ...] = (
     "退場疑い",
 )
 
-#: 出力列（先頭 22 列 + 周辺AP判定の 7 列）。追加は必ず末尾に行う。
-RESULT_COLUMNS: tuple[str, ...] = (*CORE_RESULT_COLUMNS, *NEIGHBOR_COLUMNS)
+#: 出力列（先頭 22 列 + 周辺AP判定の 8 列 + 検知理由）。追加は必ず末尾に行う。
+RESULT_COLUMNS: tuple[str, ...] = (*CORE_RESULT_COLUMNS, *NEIGHBOR_COLUMNS, REASON_COLUMN)
 
 #: イベント列の区切り（4 列すべて同じ順序・同じ件数で並ぶ）
 EVENT_SEPARATOR: str = " | "
@@ -475,6 +521,36 @@ def _scan_ap(
     return intervals
 
 
+def _high_traffic_reason(
+    iv: dict,
+    clients: Sequence[float],
+    min_samples: int,
+    threshold: float,
+) -> str | None:
+    """既存ルールを満たさなかった区間に、高トラフィック時の短縮閾値を当てる。
+
+    採用するなら検知理由、しないなら None を返す。優先順位は
+    直前 → 直後 → 暫定（直前・直後の両方が閾値以上なら「直前」。ハング直前に
+    人がいた、という因果として読みやすいため）。
+
+    開始条件（直前 >= 1）・打ち切り条件・ギャップ処理は :func:`_scan_ap` のまま変えない。
+    ここは「切り出し済みの区間を採用するか」だけを決める。
+    """
+    if iv["samples"] < min_samples:
+        return None
+    before = clients[iv["start"] - 1]  # 開始条件により必ず >= 1 の実数
+    if float(before) >= threshold:
+        return REASON_HIGH_BEFORE
+    recovery = iv["recovery"]
+    if recovery is None:
+        # 継続中・打ち切り(欠測)・打ち切り(AP停止)。直後clients が未確定なので保留する。
+        # 継続中は窓を広げれば確定しうるが、打ち切りの 2 種は永久に確定しない。
+        return REASON_HIGH_PROVISIONAL
+    if float(clients[recovery]) >= threshold:
+        return REASON_HIGH_AFTER
+    return None
+
+
 # ---------------------------------------------------------------------------
 # 本体
 # ---------------------------------------------------------------------------
@@ -489,6 +565,9 @@ def detect(
     window_end: datetime | None = None,
     min_zero_samples: int = DEFAULT_MIN_ZERO_SAMPLES,
     min_zero_duration: timedelta | float | str | None = None,
+    high_traffic_rule: bool = DEFAULT_HIGH_TRAFFIC_RULE,
+    min_zero_samples_high_traffic: int = DEFAULT_MIN_ZERO_SAMPLES_HIGH_TRAFFIC,
+    high_traffic_clients: float = DEFAULT_HIGH_TRAFFIC_CLIENTS,
     event_window: timedelta | float | str = DEFAULT_EVENT_WINDOW,
     log_save_interval: timedelta | float | str = DEFAULT_LOG_SAVE_INTERVAL,
     exodus_threshold: float = DEFAULT_EXODUS_THRESHOLD,
@@ -519,6 +598,14 @@ def detect(
     :param min_zero_duration: 採用する連続ゼロの最小 **時間**（timedelta / 秒数 / 文字列）。
         長さは「最初のゼロサンプル → 最後のゼロサンプル」で測る（1 サンプルなら 0）。
         指定された場合は ``min_zero_samples`` より優先する。
+    :param high_traffic_rule: 高トラフィック時の短縮閾値を適用するか（既定 True）。
+        False にすると従来どおり ``min_zero_samples`` / ``min_zero_duration`` だけで採用を決め、
+        ``検知理由`` はすべて ``連続ゼロ5回以上`` になる。
+    :param min_zero_samples_high_traffic: 高トラフィック時に採用する連続ゼロの最小
+        **サンプル数**（既定 3）。``min_zero_duration`` を指定してもサンプル数のまま適用する。
+    :param high_traffic_clients: 直前clients / 直後clients がこれ以上なら高トラフィック（既定 5）。
+        直後clients が無い区間（継続中・打ち切り）は ``高トラフィック(暫定)`` として採用する
+        （打ち切りは直後clients が永久に確定しない。モジュール docstring を参照）。
     :param event_window: イベント相関の窓（ゼロ終了 ± この時間）。既定 30 分。
     :param log_save_interval: ログ保存間隔（timedelta / 秒数 / 文字列）。既定 60 分。
         カバレッジ不足警告のしきい値に使う。ログ保存は毎正時のため、window_end を
@@ -584,14 +671,24 @@ def detect(
         found = _scan_ap(timestamps, clients, statuses, gap_before)
 
         # しきい値の適用（時間指定があればそちらを優先）。判定は全サンプル基準で行う。
+        # 既存ルールを満たさない区間は、高トラフィック時の短縮閾値で拾えるかを見る。
         adopted = []
         for iv in found:
             if min_duration is not None:
                 length = timestamps[iv["last"]] - timestamps[iv["start"]]
-                if length >= min_duration:
-                    adopted.append(iv)
-            elif iv["samples"] >= min_zero_samples:
-                adopted.append(iv)
+                long_enough = length >= min_duration
+            else:
+                long_enough = iv["samples"] >= min_zero_samples
+            if long_enough:
+                reason: str | None = REASON_LONG_ZERO
+            elif high_traffic_rule:
+                reason = _high_traffic_reason(
+                    iv, clients, min_zero_samples_high_traffic, high_traffic_clients
+                )
+            else:
+                reason = None
+            if reason is not None:
+                adopted.append({**iv, "reason": reason})
         if not adopted:
             continue
 
@@ -627,6 +724,7 @@ def detect(
             row.update(
                 ctx.columns_for(str(ap_id), zero_start, zero_end, neighbor_client_threshold)
             )
+            row[REASON_COLUMN] = iv["reason"]
             rows.append(row)
 
     return _to_frame(rows)
@@ -734,7 +832,7 @@ def _to_frame(rows: Iterable[dict]) -> pd.DataFrame:
     df["退場疑い"] = df["退場疑い"].fillna(False).astype(bool)
     for col in ("ap_name", "site_name", "回復状況", "AP Event（±30分）",
                 "Event時刻", "ゼロ終了との差(分)", "Event種別", "Event詳細",
-                "周辺AP名", "周辺AP距離", "周辺AP端末数", "周辺AP判定"):
+                "周辺AP名", "周辺AP距離", "周辺AP端末数", "周辺AP判定", REASON_COLUMN):
         df[col] = df[col].astype("string").fillna("")
     if df.empty:
         return df

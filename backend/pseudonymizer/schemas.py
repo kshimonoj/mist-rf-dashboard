@@ -132,6 +132,7 @@ COLUMN_RULES: dict[str, TransformType] = {
     "直後clients（回復時）": T.PASSTHROUGH,
     "連続ゼロ回数": T.PASSTHROUGH,
     "回復状況": T.PASSTHROUGH,
+    "検知理由": T.PASSTHROUGH,
     "AP最大clients": T.PASSTHROUGH,
     "AP Event（±30分）": T.PASSTHROUGH,
     "ゼロ終了との差(分)": T.PASSTHROUGH,
@@ -338,7 +339,15 @@ HANGAP_RESULT_COLUMNS: tuple[str, ...] = (
     "周辺AP判定",
     "周辺AP RF隣接数",
     "周辺AP実測なし数",
+    "検知理由",
 )
+
+#: ``検知理由`` 列が追加される前（30 列）に保存した分析結果。ヘッダー完全一致判定のため
+#: 別種別として残す（``ap_metrics_v1`` と同じ扱い）。
+HANGAP_RESULT_V1_COLUMNS: tuple[str, ...] = HANGAP_RESULT_COLUMNS[:-1]
+
+#: Hang AP 分析結果として扱う種別（構造由来の日本語を leak check から差し引く対象）
+HANGAP_RESULT_KEYS: frozenset[str] = frozenset({"hangap_result", "hangap_result_v1"})
 
 #: 分析結果に **構造として** 現れる非 ASCII 文字列（列名を除く）。
 #:
@@ -361,6 +370,11 @@ HANGAP_RESULT_TEXT_LITERALS: tuple[str, ...] = (
     "判定不能",
     # 周辺AP端末数の「実測できなかった」表示（hangap.neighbors.NO_MEASUREMENT）
     "実測なし",
+    # 検知理由（hangap.detector.REASON_ORDER）
+    "連続ゼロ5回以上",
+    "高トラフィック(直前)",
+    "高トラフィック(直後)",
+    "高トラフィック(暫定)",
     # AP Event（±30分）
     "あり",
     # Event詳細 の channel=A→B / bandwidth=A→B
@@ -447,6 +461,11 @@ FILE_TYPES: tuple[FileType, ...] = (
         columns=HANGAP_RESULT_COLUMNS,
     ),
     FileType(
+        key="hangap_result_v1",
+        # 検知理由列の追加前（30 列）に保存した分析結果
+        columns=HANGAP_RESULT_V1_COLUMNS,
+    ),
+    FileType(
         key="floorpeak_result",
         columns=FLOORPEAK_RESULT_COLUMNS,
         # mac は種別で意味が変わる列（AMBIGUOUS_COLUMNS）。floorpeak では AP の MAC
@@ -470,7 +489,8 @@ EXPECTED_COLUMN_COUNTS: dict[str, int] = {
     "floormap_summary": 8,
     "floormap_ap_detail": 24,
     "rf_neighbors": 9,
-    "hangap_result": 30,
+    "hangap_result": 31,
+    "hangap_result_v1": 30,
     "floorpeak_result": 10,
     "rrm_result": 27,
 }

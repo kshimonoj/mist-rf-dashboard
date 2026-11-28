@@ -12,6 +12,7 @@ from pseudonymizer.leakcheck import RULE_NON_ASCII
 from pseudonymizer.schemas import (
     HANGAP_RESULT_COLUMNS,
     HANGAP_RESULT_TEXT_LITERALS,
+    HANGAP_RESULT_V1_COLUMNS,
     EVENT_LIST_SEPARATOR,
     TransformType as T,
     detect_file_type,
@@ -53,6 +54,7 @@ SYNTH_ROWS: tuple[dict[str, str], ...] = (
         "周辺AP判定": "周辺に端末あり",
         "周辺AP RF隣接数": "1",
         "周辺AP実測なし数": "1",
+        "検知理由": "連続ゼロ5回以上",
     },
     {
         "ap_name": "TEST-AP-02",
@@ -85,17 +87,20 @@ SYNTH_ROWS: tuple[dict[str, str], ...] = (
         "周辺AP判定": "判定不能",
         "周辺AP RF隣接数": "",
         "周辺AP実測なし数": "",
+        "検知理由": "高トラフィック(暫定)",
     },
 )
 
 
-def write_result_csv(path, rows=SYNTH_ROWS, *, bom: bool = True) -> None:
-    """分析結果と同じ書式（全 30 列 / utf-8-sig）で書き出す。"""
+def write_result_csv(
+    path, rows=SYNTH_ROWS, *, bom: bool = True, columns=HANGAP_RESULT_COLUMNS
+) -> None:
+    """分析結果と同じ書式（全 31 列 / utf-8-sig）で書き出す。"""
     import csv
 
     encoding = "utf-8-sig" if bom else "utf-8"
     with open(path, "w", newline="", encoding=encoding) as f:
-        w = csv.DictWriter(f, fieldnames=list(HANGAP_RESULT_COLUMNS), extrasaction="ignore")
+        w = csv.DictWriter(f, fieldnames=list(columns), extrasaction="ignore")
         w.writeheader()
         w.writerows(rows)
 
@@ -136,7 +141,17 @@ def test_detects_hangap_result_from_header():
     ft = detect_file_type(list(HANGAP_RESULT_COLUMNS))
     assert ft is not None
     assert ft.key == "hangap_result"
-    assert len(HANGAP_RESULT_COLUMNS) == 30
+    assert len(HANGAP_RESULT_COLUMNS) == 31
+    assert HANGAP_RESULT_COLUMNS[-1] == "検知理由"
+
+
+def test_detects_legacy_30_column_result_as_v1():
+    """検知理由列の追加前（30 列）に保存した結果も種別判定できる（別種別として残す）。"""
+    ft = detect_file_type(list(HANGAP_RESULT_V1_COLUMNS))
+    assert ft is not None
+    assert ft.key == "hangap_result_v1"
+    assert len(HANGAP_RESULT_V1_COLUMNS) == 30
+    assert "検知理由" not in HANGAP_RESULT_V1_COLUMNS
 
 
 def test_column_definition_matches_hangap_detector():
@@ -149,10 +164,10 @@ def test_column_definition_matches_hangap_detector():
 
 def test_text_literals_match_hangap_constants():
     """構造由来の日本語の一覧が hangap 側の定数とずれたら落とす。"""
-    from hangap.analysis import STATUS_ORDER, VERDICT_ORDER
+    from hangap.analysis import REASON_ORDER, STATUS_ORDER, VERDICT_ORDER
     from hangap.neighbors import NO_MEASUREMENT
 
-    for value in (*STATUS_ORDER, *VERDICT_ORDER, NO_MEASUREMENT):
+    for value in (*STATUS_ORDER, *VERDICT_ORDER, *REASON_ORDER, NO_MEASUREMENT):
         assert value in HANGAP_RESULT_TEXT_LITERALS, value
 
 
@@ -170,6 +185,34 @@ def test_rules_for_key_columns():
 # ---------------------------------------------------------------------------
 # 要件 2-4: 列ごとの変換
 # ---------------------------------------------------------------------------
+
+
+def test_detection_reason_passes_through_without_leak_violation(store, result_path):
+    """検知理由（構造由来の日本語）はそのまま通り、leak check の非 ASCII 規則に掛からない。"""
+    rows = parse(run([result_path])[0])
+    assert [r["検知理由"] for r in rows] == ["連続ゼロ5回以上", "高トラフィック(暫定)"]
+
+
+def test_every_detection_reason_is_a_known_literal(store, tmp_path):
+    """4 値すべてが leak check を通る（1 つでも一覧から漏れると仮名化が止まる）。"""
+    from hangap.analysis import REASON_ORDER
+
+    rows = [{**SYNTH_ROWS[0], "検知理由": reason} for reason in REASON_ORDER]
+    path = tmp_path / "hangap_result_20260101_130000.csv"
+    write_result_csv(path, rows)
+    out = parse(run([path])[0])
+    assert [r["検知理由"] for r in out] == list(REASON_ORDER)
+
+
+def test_legacy_30_column_result_is_still_pseudonymized(store, tmp_path):
+    """30 列の保存済み結果も従来どおり仮名化できる（検知理由列は出力に足さない）。"""
+    path = tmp_path / "hangap_result_20250101_120000.csv"
+    write_result_csv(path, columns=HANGAP_RESULT_V1_COLUMNS)
+    out = run([path])[0]
+    rows = parse(out)
+    assert list(rows[0].keys()) == list(HANGAP_RESULT_V1_COLUMNS)
+    assert rows[0]["ap_name"].startswith("AP_")
+    assert rows[0]["site_name"].startswith("SITE_")
 
 
 def test_ap_name_and_site_name_are_pseudonymized(store, result_path):

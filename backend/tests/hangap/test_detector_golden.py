@@ -8,7 +8,9 @@
 出力してよいのは **一致件数・不一致件数・不一致行の index** だけで、
 AP 名・時刻・クライアント数などの値は出さない。
 
-2 本に分ける。
+高トラフィック時の短縮閾値（既定で有効）を入れたため、テスト1・2は **短縮閾値を無効にした状態**
+（``high_traffic_rule=False``）で従来どおりの一致を確認する（既存ロジックを壊していないことの証明）。
+短縮閾値を有効にした状態はテスト3で確認する。
 
   テスト1（互換再現・完全一致を維持）:
     「16:00-21:00 のログファイルだけを読み込んだ利用者」は、そもそも 15:59 台のサンプルを
@@ -26,6 +28,14 @@ AP 名・時刻・クライアント数などの値は出さない。
         なった区間。指定期間内で観測できたゼロが短ければ採用されない）
       - 出力にあってシートに無い行 → 0 件
         （窓の外のサンプルは見ないので、シートを作った利用者に見えなかった区間は出ない）
+
+  テスト3（短縮閾値を有効にした既定の挙動・件数はハードコードしない）:
+    - 既存ルールで採用した行（検知理由=連続ゼロ5回以上）は無効時の出力と同じ区間で、
+      回復した行は期待値シートの行と値まで一致する（区間番号は追加区間で振り直るため除く）
+    - 追加された行は、**無効時の既存ルールで min_zero_samples だけを 3 に下げた出力**
+      （ゴールデン照合済みの走査をそのまま使う）に採用条件を素朴に当てた期待値と、
+      区間も検知理由も一致する（detector の実装とは独立に書いた oracle）
+    - テスト2の差分説明は「出力のみの行はすべて短縮閾値で拾った行」に置き換わる
 """
 from __future__ import annotations
 
@@ -35,7 +45,21 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from hangap.detector import CORE_RESULT_COLUMNS, NEIGHBOR_COLUMNS, STATUS_RECOVERED, detect
+from hangap.detector import (
+    CORE_RESULT_COLUMNS,
+    DEFAULT_HIGH_TRAFFIC_CLIENTS,
+    DEFAULT_MIN_ZERO_SAMPLES,
+    DEFAULT_MIN_ZERO_SAMPLES_HIGH_TRAFFIC,
+    NEIGHBOR_COLUMNS,
+    REASON_COLUMN,
+    REASON_HIGH_AFTER,
+    REASON_HIGH_BEFORE,
+    REASON_HIGH_PROVISIONAL,
+    REASON_LONG_ZERO,
+    REASON_ORDER,
+    STATUS_RECOVERED,
+    detect,
+)
 from hangap.loader import load
 
 #: ゴールデンデータの既定パス（環境変数 HANGAP_GOLDEN_PATH で上書き可能）
@@ -125,12 +149,12 @@ def _mismatched_index(left: pd.Series, right: pd.Series) -> list[int]:
 
 @pytest.fixture(scope="module")
 def compat_recovered(loaded):
-    """16:00 より前のサンプルを持たない利用者を模したスライスでの検出結果。"""
+    """16:00 より前のサンプルを持たない利用者を模したスライスでの検出結果（短縮閾値は無効）。"""
     res, _ = loaded
     sliced_metrics = res.metrics[res.metrics["timestamp"] >= WINDOW_START]
     actual = detect(
         sliced_metrics, res.events, res.gaps,
-        window_start=WINDOW_START, window_end=None,
+        window_start=WINDOW_START, window_end=None, high_traffic_rule=False,
     )
     return actual[actual["回復状況"] == STATUS_RECOVERED]
 
@@ -211,7 +235,10 @@ def test_neighbor_columns_are_additive_and_do_not_break_the_golden_match(loaded)
         if col in sliced.columns:
             sliced[col] = pd.NA
 
-    actual = detect(sliced, res.events, res.gaps, window_start=WINDOW_START, window_end=None)
+    actual = detect(
+        sliced, res.events, res.gaps,
+        window_start=WINDOW_START, window_end=None, high_traffic_rule=False,
+    )
     recovered = _sorted_by_key(actual[actual["回復状況"] == STATUS_RECOVERED])
     expected_sorted = _sorted_by_key(expected)
 
@@ -223,9 +250,11 @@ def test_neighbor_columns_are_additive_and_do_not_break_the_golden_match(loaded)
         bad = _mismatched_index(left, right)
         assert not bad, f"列 {col} が不一致: {len(bad)} 件 / index={bad}"
 
-    # 列の名前と順序（既存 22 列が先頭、周辺AP列は末尾に追加）
+    # 列の名前と順序（既存 22 列が先頭、周辺AP列・検知理由は末尾に追加）
     assert tuple(actual.columns[: len(CORE_RESULT_COLUMNS)]) == CORE_RESULT_COLUMNS
-    assert tuple(actual.columns[len(CORE_RESULT_COLUMNS):]) == NEIGHBOR_COLUMNS
+    assert tuple(actual.columns[len(CORE_RESULT_COLUMNS):]) == (*NEIGHBOR_COLUMNS, REASON_COLUMN)
+    # 短縮閾値が無効なら、検知理由はすべて既存ルール
+    assert set(actual[REASON_COLUMN]) == {REASON_LONG_ZERO}
 
     # 座標が無いので周辺AP列は空（判定不能）
     for col in ("周辺AP数", "周辺AP端末数合計", "周辺AP RF隣接数"):
@@ -252,7 +281,7 @@ def test_full_data_window_end_diff_is_fully_explained(loaded):
     res, expected = loaded
     actual = detect(
         res.metrics, res.events, res.gaps,
-        window_start=WINDOW_START, window_end=WINDOW_END,
+        window_start=WINDOW_START, window_end=WINDOW_END, high_traffic_rule=False,
     )
 
     expected_keys = {
@@ -287,4 +316,168 @@ def test_full_data_window_end_diff_is_fully_explained(loaded):
         f"PASS（新仕様）: 一致 {len(set(expected_keys) & set(actual_keys))} 件 / "
         f"シートのみ（ゼロ終了が 21:00 以降）{len(expected_only)} 件 / "
         f"出力のみ 0 件 / 説明できない差分 0 件"
+    )
+
+
+# ---------------------------------------------------------------------------
+# テスト3: 高トラフィック時の短縮閾値（既定で有効）
+# ---------------------------------------------------------------------------
+
+
+def _keys(df: pd.DataFrame) -> set[tuple[str, pd.Timestamp]]:
+    return {_row_key(a, z) for a, z in zip(df["ap_name"], df["ゼロ開始"])}
+
+
+def _oracle_additions(metrics, events, gaps, **kwargs) -> dict[tuple[str, pd.Timestamp], str]:
+    """短縮閾値で追加されるべき区間と、その検知理由（detector の実装とは独立に求める）。
+
+    走査（区間の切り出し）はゴールデン照合済みの既存ルールをそのまま使い、
+    ``min_zero_samples`` だけを短縮閾値まで下げて候補を列挙する。採用条件は仕様の表を
+    上から順に素朴に当てる。
+    """
+    loose = detect(
+        metrics, events, gaps, high_traffic_rule=False,
+        min_zero_samples=DEFAULT_MIN_ZERO_SAMPLES_HIGH_TRAFFIC, **kwargs,
+    )
+    out: dict[tuple[str, pd.Timestamp], str] = {}
+    for _, r in loose.iterrows():
+        if r["連続ゼロ回数"] >= DEFAULT_MIN_ZERO_SAMPLES:
+            continue  # 既存ルールで採用される区間
+        before, after = r["直前clients"], r["直後clients（回復時）"]
+        if before >= DEFAULT_HIGH_TRAFFIC_CLIENTS:
+            reason = REASON_HIGH_BEFORE
+        elif pd.notna(after) and after >= DEFAULT_HIGH_TRAFFIC_CLIENTS:
+            reason = REASON_HIGH_AFTER
+        elif r["回復状況"] != STATUS_RECOVERED:
+            reason = REASON_HIGH_PROVISIONAL
+        else:
+            continue
+        out[_row_key(r["ap_name"], r["ゼロ開始"])] = reason
+    return out
+
+
+def _reason_counts(reasons) -> str:
+    counts = pd.Series(list(reasons), dtype="object").value_counts()
+    return " / ".join(f"{r} {int(counts.get(r, 0))}" for r in REASON_ORDER[1:])
+
+
+@pytest.mark.parametrize("scope", ["compat", "full"])
+def test_high_traffic_additions_match_the_independent_oracle(loaded, scope):
+    """短縮閾値で増えた区間が、oracle と区間・検知理由まで一致すること。
+
+    既存ルールで採用した行は、短縮閾値を無効にしたときと同じ区間のまま（増えるだけ）。
+    """
+    res, _ = loaded
+    if scope == "compat":
+        metrics = res.metrics[res.metrics["timestamp"] >= WINDOW_START]
+        kwargs = {"window_start": WINDOW_START, "window_end": None}
+    else:
+        metrics = res.metrics
+        kwargs = {"window_start": WINDOW_START, "window_end": WINDOW_END}
+
+    off = detect(metrics, res.events, res.gaps, high_traffic_rule=False, **kwargs)
+    on = detect(metrics, res.events, res.gaps, **kwargs)
+
+    long_rows = on[on[REASON_COLUMN] == REASON_LONG_ZERO]
+    assert _keys(long_rows) == _keys(off)
+    assert len(long_rows) == len(off)
+
+    added = on[on[REASON_COLUMN] != REASON_LONG_ZERO]
+    actual = {
+        _row_key(a, z): reason
+        for a, z, reason in zip(added["ap_name"], added["ゼロ開始"], added[REASON_COLUMN])
+    }
+    expected = _oracle_additions(metrics, res.events, res.gaps, **kwargs)
+    assert set(actual) == set(expected), (
+        f"追加区間が一致しません: oracle のみ {len(set(expected) - set(actual))} 件 / "
+        f"出力のみ {len(set(actual) - set(expected))} 件"
+    )
+    bad = [k for k in actual if actual[k] != expected[k]]
+    assert not bad, f"検知理由が不一致: {len(bad)} 件"
+    assert (added["連続ゼロ回数"] >= DEFAULT_MIN_ZERO_SAMPLES_HIGH_TRAFFIC).all()
+    assert (added["連続ゼロ回数"] < DEFAULT_MIN_ZERO_SAMPLES).all()
+
+    print(
+        f"PASS（短縮閾値・{scope}）: 無効 {len(off)} 件 → 有効 {len(on)} 件"
+        f"（追加 {len(added)} 件: {_reason_counts(actual.values())}）"
+    )
+
+
+def test_high_traffic_rule_keeps_the_golden_rows_intact(loaded):
+    """短縮閾値が有効でも、期待値シートの 52 行は検知理由=連続ゼロ5回以上として値まで一致する。
+
+    区間番号は同じ AP に追加区間があると振り直るので、行の突合は (ap_name, 分単位のゼロ開始)
+    で行い、区間番号は比較しない。
+    """
+    res, expected = loaded
+    sliced = res.metrics[res.metrics["timestamp"] >= WINDOW_START]
+    on = detect(sliced, res.events, res.gaps, window_start=WINDOW_START, window_end=None)
+    rec = on[(on["回復状況"] == STATUS_RECOVERED) & (on[REASON_COLUMN] == REASON_LONG_ZERO)]
+
+    left = rec.assign(_key=[_row_key(a, z) for a, z in zip(rec["ap_name"], rec["ゼロ開始"])])
+    right = expected.assign(
+        _key=[_row_key(a, z) for a, z in zip(expected["ap_name"], expected["ゼロ開始"])]
+    )
+    assert set(left["_key"]) == set(right["_key"])
+    assert len(left) == len(right)
+
+    left = left.sort_values("_key", kind="stable").reset_index(drop=True)
+    right = right.sort_values("_key", kind="stable").reset_index(drop=True)
+    for col in (c for c in EXACT_COLUMNS if c != "区間番号"):
+        bad = _mismatched_index(_normalize(left[col]), _normalize(right[col]))
+        assert not bad, f"列 {col} が不一致: {len(bad)} 件 / index={bad}"
+    for col in MINUTE_COLUMNS:
+        bad = _mismatched_index(_to_minutes(left[col]), _to_minutes(right[col]))
+        assert not bad, f"列 {col} が不一致: {len(bad)} 件 / index={bad}"
+
+    renumbered = int((left["区間番号"].astype("Int64") != right["区間番号"].astype("Int64")).sum())
+    print(
+        f"PASS（短縮閾値・シート行の非破壊）: {len(left)}/{len(right)} 区間一致"
+        f"（区間番号が振り直った行 {renumbered} 件）"
+    )
+
+
+def test_full_data_window_end_diff_with_high_traffic_rule(loaded):
+    """テスト2の差分説明を、短縮閾値が有効な既定の挙動に置き換えたもの。
+
+      - シートにあって出力に無い行 → すべて ゼロ終了 >= window_end（従来どおり）
+      - 出力にあってシートに無い行 → すべて短縮閾値で拾った行（検知理由≠連続ゼロ5回以上）
+    """
+    res, expected = loaded
+    actual = detect(
+        res.metrics, res.events, res.gaps,
+        window_start=WINDOW_START, window_end=WINDOW_END,
+    )
+    expected_keys = {
+        _row_key(a, z): e for a, z, e in zip(expected["ap_name"], expected["ゼロ開始"], expected["ゼロ終了"])
+    }
+    actual_reasons = {
+        _row_key(a, z): r for a, z, r in zip(actual["ap_name"], actual["ゼロ開始"], actual[REASON_COLUMN])
+    }
+
+    expected_only = set(expected_keys) - set(actual_reasons)
+    actual_only = set(actual_reasons) - set(expected_keys)
+    matched = set(expected_keys) & set(actual_reasons)
+
+    unexplained_expected = [
+        k for k in expected_only if not (pd.Timestamp(expected_keys[k]) >= WINDOW_END)
+    ]
+    assert not unexplained_expected, (
+        f"シートにあって出力に無い行のうち、ゼロ終了>=window_end で説明できないものが "
+        f"{len(unexplained_expected)} 件あります"
+    )
+    unexplained_actual = [k for k in actual_only if actual_reasons[k] == REASON_LONG_ZERO]
+    assert not unexplained_actual, (
+        f"既存ルールで採用したのにシートに無い行が {len(unexplained_actual)} 件あります"
+    )
+    assert (actual["ゼロ終了"] < WINDOW_END).all()
+    assert (actual["ゼロ開始"] >= WINDOW_START).all()
+
+    matched_by_high = [k for k in matched if actual_reasons[k] != REASON_LONG_ZERO]
+    print(
+        f"PASS（新仕様・短縮閾値あり）: 一致 {len(matched)} 件"
+        f"（うち短縮閾値で一致 {len(matched_by_high)} 件: "
+        f"{_reason_counts(actual_reasons[k] for k in matched_by_high)}） / "
+        f"シートのみ（ゼロ終了が 21:00 以降）{len(expected_only)} 件 / "
+        f"出力のみ {len(actual_only)} 件（{_reason_counts(actual_reasons[k] for k in actual_only)}）"
     )

@@ -796,6 +796,8 @@ export interface HangapSummary {
   recovery_status: Record<string, number>;
   /** 周辺AP判定の内訳（キーはバックエンドの VERDICT_ORDER） */
   neighbor_verdict: Record<string, number>;
+  /** 検知理由の内訳（キーはバックエンドの REASON_ORDER） */
+  detection_reason?: Record<string, number>;
   exodus_suspected: number;
   event_matched_intervals: number;
   condition_text: string;
@@ -925,6 +927,10 @@ export interface HangapAnalyzeBody {
   /** 対象サイトの site_id。**省略するとすべてのサイトが対象**（明示的に選んだときだけ送る） */
   sites?: string[];
   min_zero_samples?: number;
+  /** 高トラフィック時の短縮閾値。**無効にするときだけ false を送る**（既定は有効） */
+  high_traffic_rule?: boolean;
+  min_zero_samples_high_traffic?: number;
+  high_traffic_clients?: number;
   event_window_minutes?: number;
   exodus_threshold?: number;
   gap_factor?: number;
@@ -1027,6 +1033,8 @@ export interface HangapSavedResult {
   detected_intervals: number;
   recovery_status: Record<string, number>;
   neighbor_verdict: Record<string, number>;
+  /** 検知理由の内訳。この列が無かった頃に保存した結果には無い */
+  detection_reason?: Record<string, number>;
   exodus_suspected: number;
   event_matched_intervals: number;
   condition_text: string;
