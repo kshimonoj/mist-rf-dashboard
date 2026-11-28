@@ -363,6 +363,10 @@ m3e-switch:not(:defined) { display: inline-block; width: 52px; height: 32px; }
 .is-spinning m3e-icon { animation: app-spin 1s linear infinite; }
 @keyframes app-spin { to { transform: rotate(360deg); } }
 .app-content { min-width: 0; flex: 1 1 auto; }
+/* 固定の上部バー（マスク中はバナー分も）に、スクロール先の表ヘッダー・見出しが隠れないようにする */
+.app-shell { --app-sticky-offset: 60px; }
+.app-shell.has-banner { --app-sticky-offset: 100px; }
+.app-content :is(table, thead, h1, h2, h3, [id]) { scroll-margin-top: var(--app-sticky-offset); }
 
 /* ── 約 900px 未満: ドロワー ── */
 .app-shell.is-narrow { grid-template-columns: minmax(0, 1fr); }

@@ -26,10 +26,15 @@ export const useTimezone = () => useContext(TimezoneContext);
 interface MaskContextValue {
   /** マスク表示中か。サーバ描画時と初回描画時は必ず false（ハイドレーションずれを避ける） */
   masked: boolean;
+  /**
+   * localStorage からマスク状態を読み終えたか。false の間は masked も false なので、
+   * 実名が出うる表示（Floor Map の背景画像など）は ready になるまで出さない。
+   */
+  ready: boolean;
   toggle: () => void;
 }
 
-const MaskContext = createContext<MaskContextValue>({ masked: false, toggle: () => {} });
+const MaskContext = createContext<MaskContextValue>({ masked: false, ready: false, toggle: () => {} });
 
 export const useMask = () => useContext(MaskContext);
 
@@ -67,6 +72,7 @@ function MaskBanner({ onDisable }: { onDisable: () => void }) {
 export function Providers({ children }: { children: ReactNode }) {
   const [timezone, setTimezone] = useState("Asia/Tokyo");
   const [masked, setMasked] = useState(false);
+  const [maskReady, setMaskReady] = useState(false);
 
   useEffect(() => {
     fetchSettings()
@@ -76,6 +82,7 @@ export function Providers({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     setMasked(isMaskEnabled());
+    setMaskReady(true);
   }, []);
 
   useEffect(() => {
@@ -99,7 +106,7 @@ export function Providers({ children }: { children: ReactNode }) {
   }, [masked]);
 
   return (
-    <MaskContext.Provider value={{ masked, toggle: () => toggleMask(!masked) }}>
+    <MaskContext.Provider value={{ masked, ready: maskReady, toggle: () => toggleMask(!masked) }}>
       <TimezoneContext.Provider value={{ timezone, setTimezone }}>
         <I18nProvider>
           {/* バナーは上部バーと一緒に固定する（本文・左ナビと重ならない） */}

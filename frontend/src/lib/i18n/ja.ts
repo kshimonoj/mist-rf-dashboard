@@ -234,6 +234,7 @@ export const ja: Readonly<Record<string, string>> = {
   "hangapTable.noFrom": "開始なし",
   "hangapTable.noTo": "終了なし",
   "hangapTable.textPlaceholder": "部分一致（大小文字は区別しない）",
+  "hangapTable.textFilterMasked": "マスク中は文字列での絞り込みはできません（照合は実名に対して行うため）",
   "hangapTable.min": "下限",
   "hangapTable.max": "上限",
   "hangapTable.from": "開始",

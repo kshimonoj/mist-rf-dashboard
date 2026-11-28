@@ -3,6 +3,8 @@
 .env.*
 *.env
 !.env.example
+# npm 認証トークン（private レジストリ用）を置く場合に備える
+.npmrc
 
 # Data
 data/
@@ -19,7 +21,6 @@ node_modules/
 out/
 frontend/next-env.d.ts
 frontend/tsconfig.tsbuildinfo
-frontend/package-lock.json
 
 # Database
 *.db

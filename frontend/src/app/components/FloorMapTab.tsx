@@ -290,7 +290,7 @@ interface FloorMapTabProps {
 
 const FloorMapTab = forwardRef<FloorMapTabHandle, FloorMapTabProps>(
 function FloorMapTab({ snapshotSlot } = {}, ref) {
-  const { masked } = useMask();
+  const { masked, ready: maskReady } = useMask();
   const { t } = useI18n();
   const [selectedSiteId, setSelectedSiteId] = useState("");
   const [selectedMapId, setSelectedMapId] = useState("");
@@ -400,7 +400,8 @@ function FloorMapTab({ snapshotSlot } = {}, ref) {
   // 背景画像は <img src> で直接参照しており JSON を経由しないため、lib/api.ts の
   // フィールド名変換が原理的に効かない（部屋名・棟名が画像に焼き込まれている）。
   // 一律で内容を表示しない（URL 直叩き・ブックマークからの直接遷移でも効く）。
-  if (masked) {
+  // マスク状態を読み終える前（初回描画）も、実名が出ないよう同じ扱いにする。
+  if (masked || !maskReady) {
     return (
       <div
         className="flex items-center justify-center rounded-lg border h-40 gap-2"

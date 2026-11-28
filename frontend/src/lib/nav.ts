@@ -59,6 +59,16 @@ export function isNavItemEnabled(item: NavItem, masked: boolean): boolean {
 export type HomeTab = "overview" | "floormap";
 
 /**
+ * トップページの `?tab=` から表示するタブを決める。左ナビの無効判定（isNavItemEnabled）と
+ * 同じ判定を使うので、マスク ON 中は直接 URL（`/?tab=floormap`）でも Floor Map にならない。
+ */
+export function resolveHomeTab(tabParam: string | null, masked: boolean): HomeTab {
+  if (tabParam !== "floormap") return "overview";
+  const floormap = NAV_ITEMS.find((x) => x.id === "floormap");
+  return floormap && isNavItemEnabled(floormap, masked) ? "floormap" : "overview";
+}
+
+/**
  * 現在地のデスティネーション。トップページでは homeTab で決まり、
  * サイト詳細・スナップショット配下は Site Overview の下位として扱う。
  */

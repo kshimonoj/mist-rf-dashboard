@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import { fetchSites, SiteInfo } from "@/lib/api";
+import { resolveHomeTab } from "@/lib/nav";
+import { useMask } from "./providers";
 import { useShell } from "./components/AppShell";
 import { useI18n } from "./i18n";
 import FloorMapTab, { FloorMapTabHandle } from "./components/FloorMapTab";
@@ -78,12 +80,21 @@ export default function HomePage() {
   const { t } = useI18n();
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const floorMapRef = useRef<FloorMapTabHandle>(null);
+  const { masked, ready: maskReady } = useMask();
+  // マスク状態が確定するまでと、マスク ON 中は Floor Map を作らない（背景画像を取りに行かせない）
+  const floorMapAllowed = maskReady && resolveHomeTab("floormap", masked) === "floormap";
 
-  // "/?tab=floormap" で来た場合（他ページの左ナビ・ブックマーク）は初期表示を合わせる
+  // "/?tab=floormap" で来た場合（他ページの左ナビ・ブックマーク）は初期表示を合わせる。
+  // マスク ON 中は左ナビと同じ判定で Site Overview に倒し、URL も "/" に戻す
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    setHomeTab(params.get("tab") === "floormap" ? "floormap" : "overview");
-  }, [setHomeTab]);
+    if (!maskReady) return;
+    const requested = new URLSearchParams(window.location.search).get("tab");
+    const tab = resolveHomeTab(requested, masked);
+    setHomeTab(tab);
+    if (requested === "floormap" && tab !== "floormap") {
+      window.history.replaceState(null, "", "/");
+    }
+  }, [setHomeTab, masked, maskReady]);
 
   // 上部バーの Save Now が Floor Map の行も一緒に保存できるよう、取り出し口を登録する
   useEffect(() => {
@@ -105,7 +116,7 @@ export default function HomePage() {
       <header className="flex items-center justify-between mb-6">
         <div>
           <h1 className="m3-page-title">
-            {homeTab === "floormap" ? t("nav.floormap") : t("nav.overview")}
+            {homeTab === "floormap" && floorMapAllowed ? t("nav.floormap") : t("nav.overview")}
           </h1>
           <p className="text-xs mt-1" style={{ color: "var(--text-muted)" }}>
             {t("app.subtitle")}
@@ -122,11 +133,13 @@ export default function HomePage() {
       </header>
 
       {/* Always mounted — visibility controlled by CSS to preserve state */}
-      <div className={homeTab === "floormap" ? "block" : "hidden"}>
-        <FloorMapTab ref={floorMapRef} />
-      </div>
+      {floorMapAllowed && (
+        <div className={homeTab === "floormap" ? "block" : "hidden"}>
+          <FloorMapTab ref={floorMapRef} />
+        </div>
+      )}
 
-      <div className={homeTab === "overview" ? "block" : "hidden"}>
+      <div className={homeTab === "floormap" && floorMapAllowed ? "hidden" : "block"}>
         <div className="grid grid-cols-2 gap-4 mb-8 max-w-sm">
           <div
             className="m3-surface p-4 flex items-center gap-3"

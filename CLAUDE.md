@@ -34,7 +34,8 @@ Juniper Mist の AP / クライアントを監視する RF モニタリングダ
 
 - **秘匿情報を絶対にコミット／Push しない**: API Key・トークン・個人特定情報。`.env*` と `data/` は秘匿対象。
   - `.env*` ファイルの編集は PreToolUse フックでブロックされる（`.claude/hooks/block-env-edits.py`）。
-- **ビルド生成物はコミットしない**: `frontend/next-env.d.ts` / `frontend/tsconfig.tsbuildinfo` / `frontend/package-lock.json`（`.gitignore` 済み）。`npx tsc` 実行後に生成された場合は追加しない。
+- **ビルド生成物はコミットしない**: `frontend/next-env.d.ts` / `frontend/tsconfig.tsbuildinfo`（`.gitignore` 済み）。`npx tsc` 実行後に生成された場合は追加しない。
+- **`frontend/package-lock.json` はコミットする**: Dockerfile は `npm ci` でロックファイルどおりに入れる（無いとビルドが失敗する）。依存を変えたら `npm install` で更新したロックファイルも一緒にコミットする。
 
 ## Git 操作
 

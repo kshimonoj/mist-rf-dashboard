@@ -12,6 +12,7 @@ import {
 } from "@/lib/api";
 import DownloadLink from "@/app/components/DownloadLink";
 import { useI18n } from "@/app/i18n";
+import { useMask } from "@/app/providers";
 import { hangapColumnLabel } from "@/lib/hangapLabels";
 
 /**
@@ -108,6 +109,9 @@ function FilterPanel({
   onClose: () => void;
 }) {
   const { t, lang } = useI18n();
+  const { masked: maskOn, ready: maskReady } = useMask();
+  // マスク状態を読み終える前（初回描画）も、マスク中と同じ扱いにする
+  const masked = maskOn || !maskReady;
   const label = (text: string) => (
     <span className="block text-[10px] mb-0.5" style={{ color: "var(--text-muted)" }}>{text}</span>
   );
@@ -134,7 +138,15 @@ function FilterPanel({
         </button>
       </div>
 
-      {value.kind === "text" && (
+      {/* マスク中は文字列での絞り込みを出さない。照合はサーバ側の実名に対して行うので
+          画面の仮名では一致せず、実名を入力すると条件バッジに実名がそのまま出る */}
+      {value.kind === "text" && masked && (
+        <p className="text-xs" style={{ color: "var(--text-muted)" }} role="status">
+          {t("hangapTable.textFilterMasked")}
+        </p>
+      )}
+
+      {value.kind === "text" && !masked && (
         <input
           autoFocus
           value={value.text}

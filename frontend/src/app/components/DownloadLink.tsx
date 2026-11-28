@@ -23,16 +23,17 @@ interface DownloadLinkProps extends Pick<AnchorHTMLAttributes<HTMLAnchorElement>
 export default function DownloadLink({
   href, className, style, download, children, disabled, title,
 }: DownloadLinkProps) {
-  const { masked } = useMask();
+  const { masked, ready } = useMask();
   const { t } = useI18n();
-  const blocked = masked || disabled;
+  // マスク状態を読み終える前（初回描画）は masked が false のままなので、押せないようにしておく
+  const blocked = masked || !ready || disabled;
 
   if (blocked) {
     return (
       <span
         className={`${className ?? ""} pointer-events-none opacity-40 cursor-not-allowed`}
         style={style}
-        title={masked ? t("mask.downloadDisabled") : title}
+        title={masked || !ready ? t("mask.downloadDisabled") : title}
         aria-disabled="true"
       >
         {children}

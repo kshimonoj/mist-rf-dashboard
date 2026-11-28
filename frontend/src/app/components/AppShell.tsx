@@ -12,6 +12,7 @@ import { useMask } from "@/app/providers";
 import { useI18n } from "@/app/i18n";
 import { FloorMapSaveRow } from "@/lib/api";
 import { flag, registerM3e } from "@/lib/m3e";
+import { createRebindingRef } from "@/lib/rebindListener";
 import {
   HomeTab, NAV_COLLAPSED_KEY, NAV_ITEMS, NavItem, activeNavId, isNavItemEnabled,
 } from "@/lib/nav";
@@ -95,19 +96,13 @@ function useTheme(): [boolean, () => void] {
  * m3e-switch の change を拾う（React 18 はカスタム要素の onChange を配線しない）。
  * 折りたたみ⇔展開でスイッチ要素は作り直されるので、callback ref で
  * 要素が付くたびにリスナーを付け直す（useEffect([]) だと新しい要素に付かない）。
+ * 付け直しのロジックは lib/rebindListener.ts（tests/rebindListener.test.mjs で検証）。
  */
 function useChangeEvent(handler: () => void) {
   const saved = useRef(handler);
   saved.current = handler;
-  const detach = useRef<(() => void) | null>(null);
-  return useCallback((el: HTMLElement | null) => {
-    detach.current?.();
-    detach.current = null;
-    if (!el) return;
-    const listener = () => saved.current();
-    el.addEventListener("change", listener);
-    detach.current = () => el.removeEventListener("change", listener);
-  }, []);
+  const [ref] = useState(() => createRebindingRef("change", () => saved.current));
+  return ref;
 }
 
 // ── サイドバー下部の設定（言語 / テーマ / マスク）─────────────────────────────
@@ -343,7 +338,7 @@ export default function AppShell({
 
   return (
     <ShellContext.Provider value={shellValue}>
-      <div className={`app-shell ${compact ? "is-compact" : ""} ${narrow ? "is-narrow" : ""}`}>
+      <div className={`app-shell ${compact ? "is-compact" : ""} ${narrow ? "is-narrow" : ""} ${banner ? "has-banner" : ""}`}>
         {narrow && drawerOpen && (
           <div className="app-scrim" onClick={() => setDrawerOpen(false)} aria-hidden="true" />
         )}

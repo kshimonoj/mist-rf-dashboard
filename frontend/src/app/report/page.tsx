@@ -240,8 +240,10 @@ function ResultView({ result, jobId }: { result: ReportResult; jobId: string }) 
 
 export default function ReportPage() {
   const { timezone } = useTimezone();
-  const { masked } = useMask();
+  const { masked, ready: maskReady } = useMask();
   const { t } = useI18n();
+  // マスク状態を読み終える前（初回描画）は masked が false のままなので、取りに行かない
+  const fetchAllowed = maskReady && !masked;
 
   const [selection, setSelection] = useState<Record<ReportSection, string | null>>({
     hangap: null, floorpeak: null, rrm: null,
@@ -253,15 +255,15 @@ export default function ReportPage() {
   const [pollStopped, setPollStopped] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
-  // マスク ON 中は保存済み結果を取りに行かない（一覧に実名が並ぶため。MASK_NOTICE 参照）
+  // マスク ON 中は保存済み結果を取りに行かない（一覧に実名が並ぶため。MASK_NOTICE 参照）。
   const hangap = useSWR<HangapSavedResult[]>(
-    masked ? null : "report-hangap-results", fetchHangapSavedResults
+    fetchAllowed ? "report-hangap-results" : null, fetchHangapSavedResults
   );
   const floorpeak = useSWR<FloorPeakSavedResult[]>(
-    masked ? null : "report-floorpeak-results", fetchFloorPeakSavedResults
+    fetchAllowed ? "report-floorpeak-results" : null, fetchFloorPeakSavedResults
   );
   const rrm = useSWR<RrmSavedResult[]>(
-    masked ? null : "report-rrm-results", fetchRrmSavedResults
+    fetchAllowed ? "report-rrm-results" : null, fetchRrmSavedResults
   );
 
   const options = useMemo(

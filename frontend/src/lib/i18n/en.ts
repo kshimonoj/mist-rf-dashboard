@@ -233,6 +233,7 @@ export const en: Readonly<Record<string, string>> = {
   "hangapTable.noFrom": "no start",
   "hangapTable.noTo": "no end",
   "hangapTable.textPlaceholder": "Partial match (case-insensitive)",
+  "hangapTable.textFilterMasked": "Text filters are unavailable while masked (matching runs against the real names)",
   "hangapTable.min": "Min",
   "hangapTable.max": "Max",
   "hangapTable.from": "From",

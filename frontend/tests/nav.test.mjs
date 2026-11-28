@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { NAV_ITEMS, isNavItemEnabled, activeNavId } from "../src/lib/nav.ts";
+import { NAV_ITEMS, isNavItemEnabled, activeNavId, resolveHomeTab } from "../src/lib/nav.ts";
 import { ja } from "../src/lib/i18n/ja.ts";
 
 test("デスティネーションは 8 つで、順序が固定", () => {
@@ -45,4 +45,25 @@ test("現在地の判定", () => {
   assert.equal(activeNavId("/snapshot/1", "overview"), "overview");
   assert.equal(activeNavId("/tags", "overview"), null);
   assert.equal(activeNavId("/rrmx", "overview"), null);
+});
+
+test("F2: マスク ON 中は ?tab=floormap でも Floor Map にならない", () => {
+  assert.equal(resolveHomeTab("floormap", true), "overview");
+  assert.equal(resolveHomeTab("floormap", false), "floormap");
+});
+
+test("F2: ?tab= が無い・不明な値は Site Overview", () => {
+  for (const masked of [true, false]) {
+    assert.equal(resolveHomeTab(null, masked), "overview");
+    assert.equal(resolveHomeTab("", masked), "overview");
+    assert.equal(resolveHomeTab("overview", masked), "overview");
+    assert.equal(resolveHomeTab("FloorMap", masked), "overview");
+  }
+});
+
+test("F2: タブ解決は左ナビの無効判定と一致する", () => {
+  const floormap = NAV_ITEMS.find((x) => x.id === "floormap");
+  for (const masked of [true, false]) {
+    assert.equal(resolveHomeTab("floormap", masked) === "floormap", isNavItemEnabled(floormap, masked));
+  }
 });
