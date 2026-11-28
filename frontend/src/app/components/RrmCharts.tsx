@@ -6,6 +6,7 @@ import {
 import {
   RrmClassification, RrmHourlyBucket, RrmMeta, rrmClassColor,
 } from "@/lib/api";
+import { useI18n } from "@/app/i18n";
 
 /**
  * RRM / RADAR 分析のグラフ（recharts）。**新しいライブラリは足さない。**
@@ -21,10 +22,10 @@ const AXIS_TICK = { fill: "var(--text-muted)", fontSize: 10 };
 
 const cardStyle = { borderColor: "var(--border-cyan)", backgroundColor: "var(--bg-card)" };
 
-const CLASS_LABELS: Record<string, string> = {
-  RADAR: "RADAR（レーダー起因）",
-  POST_RADAR: "POST_RADAR（レーダー後処理）",
-  RRM: "RRM（その他）",
+const CLASS_LABEL_KEYS: Record<string, string> = {
+  RADAR: "rrmChart.class.RADAR",
+  POST_RADAR: "rrmChart.class.POST_RADAR",
+  RRM: "rrmChart.class.RRM",
 };
 
 function classifications(meta: RrmMeta): RrmClassification[] {
@@ -72,6 +73,7 @@ function StackedTooltip({ active, payload, label, unit }: {
   label?: string;
   unit: string;
 }) {
+  const { t } = useI18n();
   if (!active || !payload?.length) return null;
   const total = payload.reduce((sum, p) => sum + (p.value ?? 0), 0);
   return (
@@ -85,7 +87,7 @@ function StackedTooltip({ active, payload, label, unit }: {
           {p.name} {p.value} {unit}
         </p>
       ))}
-      <p style={{ color: "var(--text-secondary)" }}>合計 {total} {unit}</p>
+      <p style={{ color: "var(--text-secondary)" }}>{t("rrmChart.total", { n: total, unit })}</p>
     </div>
   );
 }
@@ -98,8 +100,9 @@ function HourlyStack({
   kind: "changes" | "impact";
   unit: string;
 }) {
+  const { t } = useI18n();
   const hourly: RrmHourlyBucket[] = meta.hourly ?? [];
-  if (hourly.length === 0) return <EmptyChart label="この期間に集計できるバケットがありません" />;
+  if (hourly.length === 0) return <EmptyChart label={t("rrmChart.noBuckets")} />;
 
   const days = new Set(hourly.map((h) => h.bucket.slice(0, 10)));
   const data = hourly.map((h) => ({
@@ -130,7 +133,7 @@ function HourlyStack({
           <Bar
             key={name}
             dataKey={`${kind}_${name}`}
-            name={CLASS_LABELS[name] ?? name}
+            name={CLASS_LABEL_KEYS[name] ? t(CLASS_LABEL_KEYS[name]) : name}
             stackId="rrm"
             isAnimationActive={false}
             fill={rrmClassColor(name, meta)}
@@ -143,12 +146,13 @@ function HourlyStack({
 
 /** 分類別のインパクト合計（変更前に接続していた端末数の合計） */
 function ClassImpact({ meta }: { meta: RrmMeta }) {
+  const { t } = useI18n();
   const data = (meta.by_classification ?? []).map((item) => ({
     classification: item.classification,
-    label: CLASS_LABELS[item.classification] ?? item.classification,
+    label: CLASS_LABEL_KEYS[item.classification] ? t(CLASS_LABEL_KEYS[item.classification]) : item.classification,
     impact_total: item.impact_total ?? 0,
   }));
-  if (data.length === 0) return <EmptyChart label="集計できる分類がありません" />;
+  if (data.length === 0) return <EmptyChart label={t("rrmChart.noClasses")} />;
 
   return (
     <ResponsiveContainer width="100%" height={CHART_HEIGHT}>
@@ -158,8 +162,8 @@ function ClassImpact({ meta }: { meta: RrmMeta }) {
                axisLine={{ stroke: "var(--chart-grid)" }} tickLine={false} />
         <YAxis allowDecimals={false} tick={AXIS_TICK}
                axisLine={{ stroke: "var(--chart-grid)" }} tickLine={false} />
-        <Tooltip content={<StackedTooltip unit="台" />} cursor={{ fill: "var(--bg-hover)" }} />
-        <Bar dataKey="impact_total" name="インパクト合計" isAnimationActive={false}>
+        <Tooltip content={<StackedTooltip unit={t("rrmChart.unit.clients")} />} cursor={{ fill: "var(--bg-hover)" }} />
+        <Bar dataKey="impact_total" name={t("rrm.stat.impact")} isAnimationActive={false}>
           {data.map((row) => (
             <Cell key={row.classification} fill={rrmClassColor(row.classification, meta)} />
           ))}
@@ -170,36 +174,37 @@ function ClassImpact({ meta }: { meta: RrmMeta }) {
 }
 
 export default function RrmCharts({ meta }: { meta: RrmMeta }) {
+  const { t } = useI18n();
   const bucketMinutes = Math.round((meta.bucket_seconds ?? 3600) / 60);
   return (
     <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
       <ChartCard
-        title={`時間帯別のチャネル変更回数（${bucketMinutes} 分バケット・分類別の積み上げ）`}
-        note="no-op（評価のみ）は含みません。指定期間の実時系列です（時刻で丸めた平均ではありません）"
+        title={t("rrmChart.hourlyChanges", { n: bucketMinutes })}
+        note={t("rrmChart.hourlyChangesNote")}
       >
-        <HourlyStack meta={meta} kind="changes" unit="件" />
+        <HourlyStack meta={meta} kind="changes" unit={t("rrmChart.unit.count")} />
       </ChartCard>
 
       <ChartCard
-        title={`時間帯別のインパクト（${bucketMinutes} 分バケット・分類別の積み上げ）`}
-        note="インパクト = チャネル変更の直前に接続していた端末数（impact_clients）の合計"
+        title={t("rrmChart.hourlyImpact", { n: bucketMinutes })}
+        note={t("rrmChart.hourlyImpactNote")}
       >
-        <HourlyStack meta={meta} kind="impact" unit="台" />
+        <HourlyStack meta={meta} kind="impact" unit={t("rrmChart.unit.clients")} />
       </ChartCard>
 
-      <ChartCard title="分類別のインパクト合計">
+      <ChartCard title={t("rrmChart.classImpact")}>
         <ClassImpact meta={meta} />
       </ChartCard>
 
       <ChartCard
-        title={`AP 別のチャネル変更回数（上位 ${meta.top_ap_count ?? 30}）`}
-        note="どの AP が頻繁にチャネルを変えているかを見るための一覧"
+        title={t("rrmChart.byAp", { n: meta.top_ap_count ?? 30 })}
+        note={t("rrmChart.byApNote")}
       >
         <div className="overflow-x-auto" style={{ maxHeight: CHART_HEIGHT }}>
           <table className="w-full text-xs">
             <thead>
               <tr className="border-b text-left" style={{ borderColor: "var(--chart-grid)" }}>
-                {["AP", "サイト", "変更", "RADAR", "POST_RADAR", "RRM", "インパクト"].map((h) => (
+                {["AP", t("rrm.tbl.site"), t("rrm.tbl.changes"), "RADAR", "POST_RADAR", "RRM", t("rrmChart.impact")].map((h) => (
                   <th key={h} className="py-1.5 px-2 font-normal whitespace-nowrap"
                       style={{ color: "var(--text-muted)" }}>
                     {h}
@@ -224,7 +229,7 @@ export default function RrmCharts({ meta }: { meta: RrmMeta }) {
               {(meta.by_ap ?? []).length === 0 && (
                 <tr>
                   <td colSpan={7} className="py-6 text-center" style={{ color: "var(--text-muted)" }}>
-                    チャネル変更がありません
+                    {t("rrmChart.noChanges")}
                   </td>
                 </tr>
               )}

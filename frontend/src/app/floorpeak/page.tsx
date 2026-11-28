@@ -12,24 +12,25 @@ import {
   fetchFloorPeakSavedRows, fetchSiteAps, getFloorPeakDownloadUrl,
   getPseudonymizedResultUrl, startFloorPeakAnalysis,
   FloorPeakAnalyzeBody, FloorPeakJob, FloorPeakMeta, FloorPeakPhase, FloorPeakResult,
-  FloorPeakRow, FloorPeakSavedResult, HangapLogSite, HangapLogSites, PSEUDONYMIZE_NOTICE,
+  FloorPeakRow, FloorPeakSavedResult, HangapLogSite, HangapLogSites,
 } from "@/lib/api";
 import DataTable, { DataTableColumn } from "@/app/components/DataTable";
 import FloorPeakChart from "@/app/components/FloorPeakChart";
-import TabNav from "@/app/components/TabNav";
-import MaskToggle from "@/app/components/MaskToggle";
-import ThemeToggle from "@/app/components/ThemeToggle";
 import DownloadLink from "@/app/components/DownloadLink";
 import { ColumnKind } from "@/lib/tableSort";
 import { toLocalString } from "@/lib/time";
 import { useTimezone, useMask } from "@/app/providers";
-import { DOWNLOAD_DISABLED_TITLE, prefetchForMask } from "@/lib/mask";
+import { prefetchForMask } from "@/lib/mask";
+import { useI18n } from "@/app/i18n";
+import { flag } from "@/lib/m3e";
+
+type TFn = ReturnType<typeof useI18n>["t"];
 
 const PHASE_LABELS: Record<FloorPeakPhase, string> = {
-  loading: "読み込み中",
-  peak: "ピーク判定中",
-  floors: "フロア解決中",
-  writing: "書き出し中",
+  loading: "hangap.phase.loading",
+  peak: "floorpeak.phase.peak",
+  floors: "floorpeak.phase.floors",
+  writing: "hangap.phase.writing",
 };
 
 const POLL_INTERVAL_MS = 2000;
@@ -40,9 +41,9 @@ const JOB_STORAGE_KEY = "floorpeak:job_id";
 
 /** 期間のプリセット（値を入れるだけで自動実行はしない） */
 const PRESETS = [
-  { label: "直近1時間", hours: 1 },
-  { label: "直近6時間", hours: 6 },
-  { label: "直近24時間", hours: 24 },
+  { label: "hangap.preset.1h", hours: 1 },
+  { label: "hangap.preset.6h", hours: 6 },
+  { label: "hangap.preset.24h", hours: 24 },
 ] as const;
 
 const cardStyle = { borderColor: "var(--border-cyan)", backgroundColor: "var(--bg-card)" };
@@ -78,18 +79,18 @@ function formatSize(bytes: number): string {
 }
 
 /** 「12 分」「1.5 時間」。ずれは必ず人が読める形で出す */
-function formatOffset(seconds: number | null | undefined): string {
+function formatOffset(seconds: number | null | undefined, t: TFn): string {
   if (seconds === null || seconds === undefined) return "-";
-  if (seconds < 60) return `${Math.round(seconds)} 秒`;
-  if (seconds < 3600) return `${Math.round(seconds / 60)} 分`;
-  return `${(seconds / 3600).toFixed(1)} 時間`;
+  if (seconds < 60) return t("floorpeak.offset.sec", { n: Math.round(seconds) });
+  if (seconds < 3600) return t("floorpeak.offset.min", { n: Math.round(seconds / 60) });
+  return t("floorpeak.offset.hour", { n: (seconds / 3600).toFixed(1) });
 }
 
 const siteLabel = (site: HangapLogSite) => site.site_name || site.site_id;
 
-function siteDetail(site: HangapLogSite): string {
+function siteDetail(site: HangapLogSite, t: TFn): string {
   const range = formatDataRange([site.first, site.last]);
-  return `AP ${site.ap_count} 台` + (range ? ` / ${range}` : "");
+  return t("hangap.apCount", { n: site.ap_count }) + (range ? ` / ${range}` : "");
 }
 
 /**
@@ -106,13 +107,14 @@ function SiteSelect({
   onChange: (next: string) => void;
   onRefresh: () => void;
 }) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const list = sites ?? [];
   const selected = list.find((s) => s.site_id === value);
   const summary = value === null
-    ? "選択してください"
+    ? t("hangap.selectPrompt")
     : selected ? siteLabel(selected) : value;
 
   useEffect(() => {
@@ -148,7 +150,7 @@ function SiteSelect({
           color: value === null ? "var(--text-muted)" : "var(--text-primary)",
         }}
       >
-        <span className="truncate">{loading && !sites ? "読み込み中..." : summary}</span>
+        <span className="truncate">{loading && !sites ? t("common.loading") : summary}</span>
         <ChevronDown className="w-4 h-4 ml-auto shrink-0" />
       </button>
 
@@ -159,7 +161,7 @@ function SiteSelect({
           >
             <div className="flex items-center gap-2 px-1 pb-2">
               <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>
-                収集済みログに含まれるサイト（1 つだけ選べます）
+                {t("floorpeak.siteListNote")}
               </span>
               <button
                 onClick={onRefresh}
@@ -167,13 +169,13 @@ function SiteSelect({
                 style={{ borderColor: "var(--border-cyan)", color: "var(--cyan)" }}
               >
                 <RefreshCw className={`w-3 h-3 ${loading ? "animate-spin" : ""}`} />
-                再取得
+                {t("hangap.refetch")}
               </button>
             </div>
 
             {list.length === 0 && (
               <p className="px-2 py-3 text-xs" style={{ color: "var(--text-muted)" }}>
-                {loading ? "読み込み中..." : "ログにサイトが見つかりません"}
+                {loading ? t("common.loading") : t("hangap.noSitesInLog")}
               </p>
             )}
 
@@ -194,7 +196,7 @@ function SiteSelect({
                     {siteLabel(site)}
                   </span>
                   <span className="block text-[10px] font-mono" style={{ color: "var(--text-muted)" }}>
-                    {siteDetail(site)}
+                    {siteDetail(site, t)}
                   </span>
                 </button>
               );
@@ -207,6 +209,7 @@ function SiteSelect({
 
 /** 警告。**結果より上に出す**（前提を知らずにグラフだけ見ると誤読する） */
 function Warnings({ warnings }: { warnings: string[] }) {
+  const { t } = useI18n();
   if (warnings.length === 0) return null;
   return (
     <section
@@ -216,7 +219,7 @@ function Warnings({ warnings }: { warnings: string[] }) {
       <div className="flex items-center gap-2 mb-2">
         <AlertTriangle className="w-5 h-5" style={{ color: "var(--yellow)" }} />
         <p className="text-sm font-semibold" style={{ color: "var(--yellow)" }}>
-          警告 {warnings.length} 件（結果を共有する前に必ず読むこと）
+          {t("hangap.warnings", { n: warnings.length })}
         </p>
       </div>
       <ul className="space-y-1.5">
@@ -237,36 +240,38 @@ function Warnings({ warnings }: { warnings: string[] }) {
  * 折りたたまない。
  */
 function ConditionPanel({ meta }: { meta: FloorPeakMeta }) {
+  const { t } = useI18n();
+  const unset = t("floorpeak.cond.unset");
   const window = meta.requested_at
-    ? `時点指定 ${meta.requested_at}（期間指定は無視）`
-    : `${meta.window_start ?? "(指定なし)"} 〜 ${meta.window_end ?? "(指定なし)"}`;
+    ? t("floorpeak.cond.atWindow", { at: meta.requested_at })
+    : `${meta.window_start ?? unset} 〜 ${meta.window_end ?? unset}`;
   const how = meta.selected_by === "auto"
-    ? "期間内で合計端末数が最大の時点を自動選択"
-    : "指定した時点に最も近い時点";
+    ? t("floorpeak.cond.auto")
+    : t("floorpeak.cond.nearest");
   const rows: [string, string][] = [
-    ["対象サイト", meta.site_label || meta.site_name || meta.site_id],
-    ["指定期間", window],
-    ["ピーク時刻", `${meta.peak_time ?? "-"}（${how}）`],
-    ["実サンプル範囲", `${meta.peak_sample_first ?? "-"} 〜 ${meta.peak_sample_last ?? "-"}`],
-    ["サイト合計端末数", `${meta.peak_total_clients} 台`],
+    [t("floorpeak.cond.site"), meta.site_label || meta.site_name || meta.site_id],
+    [t("floorpeak.cond.window"), window],
+    [t("floorpeak.cond.peakTime"), `${meta.peak_time ?? "-"}（${how}）`],
+    [t("floorpeak.cond.sampleRange"), `${meta.peak_sample_first ?? "-"} 〜 ${meta.peak_sample_last ?? "-"}`],
+    [t("floorpeak.cond.totalClients"), t("floorpeak.cond.clientsValue", { n: meta.peak_total_clients })],
     [
-      "バケット幅",
-      `${meta.bucket_seconds ?? "-"} 秒` + (meta.bucket_seconds_estimated === false ? "（推定できず既定値）" : ""),
+      t("floorpeak.cond.bucket"),
+      t("hangap.info.seconds", { n: meta.bucket_seconds ?? "-" }) + (meta.bucket_seconds_estimated === false ? t("floorpeak.cond.bucketDefault") : ""),
     ],
     [
-      "フロア名の出典",
+      t("floorpeak.cond.floorSource"),
       meta.floormap_file
-        ? `${meta.floormap_file}（${meta.floormap_timestamp ?? "-"} / ずれ ${formatOffset(meta.floormap_offset_seconds)}）`
-        : "なし（すべて未割当）",
+        ? t("floorpeak.cond.floorSourceValue", { file: meta.floormap_file, ts: meta.floormap_timestamp ?? "-", offset: formatOffset(meta.floormap_offset_seconds, t) })
+        : t("floorpeak.cond.floorSourceNone"),
     ],
-    ["対象AP数 / フロア数", `${meta.ap_count} 台 / ${meta.floor_count} フロア`],
+    [t("floorpeak.cond.apFloors"), t("floorpeak.cond.apFloorsValue", { aps: meta.ap_count, floors: meta.floor_count })],
     ...(meta.floor_resolution_notes && meta.floor_resolution_notes.length > 0
-      ? ([["フロア解決の補足", meta.floor_resolution_notes.join(" / ")]] as [string, string][])
+      ? ([[t("floorpeak.cond.notes"), meta.floor_resolution_notes.join(" / ")]] as [string, string][])
       : []),
   ];
   return (
     <div className="border rounded-lg p-4" style={cardStyle}>
-      <p className="text-xs mb-3" style={{ color: "var(--text-muted)" }}>分析条件</p>
+      <p className="text-xs mb-3" style={{ color: "var(--text-muted)" }}>{t("hangap.conditions")}</p>
       <dl className="grid grid-cols-1 gap-y-1.5 text-sm">
         {rows.map(([label, value]) => (
           <div key={label} className="flex gap-3">
@@ -301,6 +306,7 @@ const FLOORPEAK_COLUMN_KIND: Record<string, ColumnKind> = {
  * ソート・フィルタは表示専用で、ダウンロード（xlsx / csv）の内容には影響しない。
  */
 function FloorPeakResultTable({ rows, columns }: { rows: FloorPeakRow[]; columns: string[] }) {
+  const { t } = useI18n();
   const tableColumns: DataTableColumn<FloorPeakRow>[] = useMemo(
     () =>
       columns.map((c) => ({
@@ -315,7 +321,7 @@ function FloorPeakResultTable({ rows, columns }: { rows: FloorPeakRow[]; columns
   return (
     <section className="border rounded-lg p-4" style={cardStyle}>
       <p className="text-xs mb-3" style={{ color: "var(--cyan)" }}>
-        明細（表示中のフロア・トップ {rows.length} 台）
+        {t("floorpeak.detail", { n: rows.length })}
       </p>
       <DataTable
         columns={tableColumns}
@@ -337,6 +343,7 @@ function ResultView({
   result: FloorPeakResult;
   source: { kind: "job"; jobId: string } | { kind: "saved"; name: string };
 }) {
+  const { t } = useI18n();
   const meta = result.meta;
   const floors = meta.floors ?? [];
   const [floor, setFloor] = useState<string>(meta.default_floor ?? floors[0]?.map_name ?? "");
@@ -366,7 +373,7 @@ function ResultView({
           <div className="border rounded-lg p-4" style={cardStyle}>
             <div className="flex flex-wrap items-center gap-3">
               <label className="text-xs" style={{ color: "var(--text-muted)" }}>
-                フロア
+                {t("floorpeak.floor")}
                 <select
                   value={floor}
                   onChange={(e) => setFloor(e.target.value)}
@@ -379,16 +386,16 @@ function ResultView({
                 >
                   {floors.map((f) => (
                     <option key={f.map_name} value={f.map_name}>
-                      {f.map_name}（AP {f.ap_count} 台 / 端末 {f.num_clients}）
+                      {t("floorpeak.floorOption", { name: f.map_name, aps: f.ap_count, clients: f.num_clients })}
                     </option>
                   ))}
                 </select>
               </label>
               <span className="text-xs" style={{ color: "var(--text-secondary)" }}>
-                接続端末数トップ {topN}
+                {t("floorpeak.topN", { n: topN })}
                 {floorTotal && floorTotal.ap_count > topN
-                  ? `（このフロアの ${floorTotal.ap_count} 台のうち上位 ${shown.length} 台）`
-                  : `（このフロアの全 ${shown.length} 台）`}
+                  ? t("floorpeak.topOf", { total: floorTotal.ap_count, n: shown.length })
+                  : t("floorpeak.allOf", { n: shown.length })}
               </span>
               <div className="ml-auto flex items-center gap-2">
                 {(["xlsx", "csv"] as const).map((format) => (
@@ -405,7 +412,7 @@ function ResultView({
               </div>
             </div>
             <p className="text-[10px] mt-2" style={{ color: "var(--text-muted)" }}>
-              xlsx のグラフは選択中のフロア、data シートと csv は全フロアの全 AP が入ります。
+              {t("floorpeak.xlsxNote")}
             </p>
           </div>
 
@@ -421,6 +428,7 @@ function ResultView({
 /** 保存済み結果の表示（過去の結果であることが分かる帯を必ず上に出す） */
 function SavedResultView({ row, onClose }: { row: FloorPeakSavedResult; onClose: () => void }) {
   const { timezone } = useTimezone();
+  const { t } = useI18n();
   const savedAt = row.saved_at ? toLocalString(row.saved_at, timezone) : row.name;
   const { data, error, isLoading } = useSWR<FloorPeakResult>(
     ["floorpeak-saved-rows", row.name],
@@ -436,10 +444,10 @@ function SavedResultView({ row, onClose }: { row: FloorPeakSavedResult; onClose:
         <Clock className="w-5 h-5 shrink-0" style={{ color: "var(--purple)" }} />
         <div>
           <p className="text-sm font-semibold" style={{ color: "var(--purple)" }}>
-            保存済みの分析結果を表示しています（保存日時 {savedAt}）
+            {t("hangap.savedBanner", { time: savedAt })}
           </p>
           <p className="text-xs mt-1" style={{ color: "var(--text-secondary)" }}>
-            これは過去の結果です。いま実行した分析の結果ではありません（{row.name}）。
+            {t("hangap.savedBannerNote", { name: row.name })}
           </p>
         </div>
         <button
@@ -448,7 +456,7 @@ function SavedResultView({ row, onClose }: { row: FloorPeakSavedResult; onClose:
           style={{ borderColor: "var(--border-cyan)", color: "var(--cyan)" }}
         >
           <X className="w-4 h-4" />
-          表示をやめる
+          {t("hangap.stopViewing")}
         </button>
       </div>
 
@@ -458,7 +466,7 @@ function SavedResultView({ row, onClose }: { row: FloorPeakSavedResult; onClose:
         </p>
       )}
       {isLoading && (
-        <p className="text-sm mb-3" style={{ color: "var(--text-muted)" }}>読み込み中...</p>
+        <p className="text-sm mb-3" style={{ color: "var(--text-muted)" }}>{t("common.loading")}</p>
       )}
       {data && (
         <>
@@ -479,6 +487,7 @@ function SavedResults({
 }) {
   const { timezone } = useTimezone();
   const { masked } = useMask();
+  const { t } = useI18n();
   const [deleting, setDeleting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pseudonymizing, setPseudonymizing] = useState<string | null>(null);
@@ -508,7 +517,7 @@ function SavedResults({
 
   const handleDelete = async (row: FloorPeakSavedResult) => {
     const when = row.saved_at ? toLocalString(row.saved_at, timezone) : row.name;
-    if (!window.confirm(`${when} の分析結果を削除します。\nxlsx / csv / json をまとめて削除し、元に戻せません。よろしいですか？`)) {
+    if (!window.confirm(t("hangap.saved.confirmDelete", { when }))) {
       return;
     }
     setDeleting(row.name);
@@ -531,10 +540,10 @@ function SavedResults({
       <div className="flex items-center gap-2 mb-3">
         <Archive className="w-4 h-4" style={{ color: "var(--cyan)" }} />
         <h2 className="text-sm font-display font-semibold tracking-wider" style={{ color: "var(--cyan)" }}>
-          保存済みの分析結果
+          {t("hangap.saved.title")}
         </h2>
         <span className="text-xs" style={{ color: "var(--text-muted)" }}>
-          分析が完了すると自動で保存されます。行をクリックすると画面上に表示します
+          {t("floorpeak.saved.note")}
         </span>
         <button
           onClick={() => mutate()}
@@ -542,14 +551,13 @@ function SavedResults({
           style={linkStyle}
         >
           <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? "animate-spin" : ""}`} />
-          再取得
+          {t("hangap.refetch")}
         </button>
       </div>
 
       {/* 仮名化 ≠ 匿名化。落とす人がREADMEを読むとは限らないので導線の隣に置く */}
       <p className="text-xs mb-3 leading-relaxed" style={{ color: "var(--text-muted)" }}>
-        「仮名化 csv」は AP名・サイト名・時刻を置き換えた csv をその場で作って返します
-        （xlsx はタイトル・分析条件の自由記述が仮名化できないため対象外です）。{PSEUDONYMIZE_NOTICE}
+        {t("hangap.saved.pseudoNote")}{t("pseudo.notice")}
       </p>
 
       {error && (
@@ -561,14 +569,23 @@ function SavedResults({
           className="border rounded-lg py-10 text-center text-sm"
           style={{ ...cardStyle, color: "var(--text-muted)" }}
         >
-          {isLoading ? "読み込み中..." : "保存済みの分析結果はありません"}
+          {isLoading ? t("common.loading") : t("hangap.saved.empty")}
         </div>
       ) : (
         <div className="border rounded-lg overflow-x-auto" style={cardStyle}>
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b text-left" style={{ borderColor: "var(--chart-grid)" }}>
-                {["保存日時", "対象サイト", "ピーク時刻", "合計端末数", "フロア数", "警告", "サイズ", ""].map((h) => (
+                {[
+                  t("hangap.saved.col.savedAt"),
+                  t("floorpeak.cond.site"),
+                  t("floorpeak.saved.col.peakTime"),
+                  t("floorpeak.saved.col.totalClients"),
+                  t("floorpeak.saved.col.floors"),
+                  t("hangap.saved.col.warnings"),
+                  t("hangap.saved.col.size"),
+                  "",
+                ].map((h) => (
                   <th key={h} className="py-3 px-3 font-normal whitespace-nowrap" style={{ color: "var(--text-muted)" }}>
                     {h}
                   </th>
@@ -585,7 +602,7 @@ function SavedResults({
                     backgroundColor: viewingName === row.name ? "rgba(0,212,255,0.08)" : undefined,
                   }}
                   onClick={() => onView(row)}
-                  title="クリックするとこの結果を画面上に表示します"
+                  title={t("hangap.saved.rowTitle")}
                 >
                   <td className="py-2.5 px-3 whitespace-nowrap font-mono text-xs" style={{ color: "var(--text-primary)" }}>
                     {row.saved_at ? toLocalString(row.saved_at, timezone) : row.name}
@@ -626,7 +643,7 @@ function SavedResults({
                         }
                       >
                         <Eye className="w-3.5 h-3.5" />
-                        {viewingName === row.name ? "表示中" : "表示"}
+                        {viewingName === row.name ? t("hangap.saved.viewing") : t("hangap.saved.view")}
                       </button>
                       {(["xlsx", "csv"] as const).map((format) => (
                         <DownloadLink
@@ -644,12 +661,12 @@ function SavedResults({
                       <button
                         onClick={() => handlePseudonymize(row)}
                         disabled={masked || pseudonymizing === row.name || row.files.csv === undefined}
-                        title={masked ? DOWNLOAD_DISABLED_TITLE : PSEUDONYMIZE_NOTICE}
+                        title={masked ? t("mask.downloadDisabled") : t("pseudo.notice")}
                         className="flex items-center gap-1 px-2 py-1 border rounded text-xs disabled:opacity-40"
                         style={{ borderColor: "var(--green)", color: "var(--green)" }}
                       >
                         <ShieldCheck className={`w-3.5 h-3.5 ${pseudonymizing === row.name ? "animate-pulse" : ""}`} />
-                        {pseudonymizing === row.name ? "仮名化中..." : "仮名化 csv"}
+                        {pseudonymizing === row.name ? t("pseudo.busy") : t("hangap.saved.pseudoCsv")}
                       </button>
                       <button
                         onClick={() => handleDelete(row)}
@@ -658,7 +675,7 @@ function SavedResults({
                         style={{ borderColor: "var(--red)", color: "var(--red)" }}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                        削除
+                        {t("env.delete")}
                       </button>
                     </div>
                   </td>
@@ -675,6 +692,7 @@ function SavedResults({
 export default function FloorPeakPage() {
   const { timezone } = useTimezone();
   const { masked } = useMask();
+  const { t } = useI18n();
 
   const [site, setSite] = useState<string | null>(null);
   /** "window": 期間からピークを自動選択 / "at": 時点を手動指定 */
@@ -802,7 +820,7 @@ export default function FloorPeakPage() {
         if (to.trim()) body.to = to.trim();
       }
       const started = await startFloorPeakAnalysis(body);
-      if (started.conflict) setConflict(started.message ?? "別の分析が実行中です。");
+      if (started.conflict) setConflict(started.message ?? t("hangap.conflictDefault"));
       if (started.job_id) {
         window.localStorage.setItem(JOB_STORAGE_KEY, started.job_id);
         setJobId(started.job_id);
@@ -831,38 +849,28 @@ export default function FloorPeakPage() {
       <header className="flex items-center justify-between mb-8">
         <div className="flex items-center gap-2">
           <BarChart3 className="w-5 h-5" style={{ color: "var(--cyan)" }} />
-          <h1 className="font-display font-bold text-2xl" style={{ color: "var(--text-primary)" }}>
+          <h1 className="m3-page-title">
             Floor Peak
           </h1>
         </div>
         <div className="flex items-center gap-2 flex-nowrap">
           <p className="text-xs mr-2 whitespace-nowrap" style={{ color: "var(--text-muted)" }}>
-            収集済みログからピーク時点を分析（実行したときだけ走ります）
+            {t("floorpeak.subtitle")}
           </p>
-          <button
-            onClick={reloadJob}
-            disabled={!jobId}
-            className="flex items-center gap-2 px-3 py-2 border rounded-lg text-sm transition-all disabled:opacity-40 whitespace-nowrap"
-            style={btnStyle}
-          >
-            <RefreshCw className={`w-4 h-4 ${jobLoading ? "animate-spin" : ""}`} />
-            状態を再取得
-          </button>
-          <MaskToggle />
-          <ThemeToggle />
+          <m3e-button variant="outlined" onClick={reloadJob} disabled={flag(!jobId)}>
+            <span slot="icon" className="inline-flex"><RefreshCw className={`w-4 h-4 ${jobLoading ? "animate-spin" : ""}`} /></span>
+            {t("common.reload")}
+          </m3e-button>
         </div>
       </header>
-
-      <TabNav />
-
       <section className="border rounded-lg p-4 mb-6" style={cardStyle}>
         <h2 className="text-sm font-display font-semibold mb-3 tracking-wider" style={{ color: "var(--cyan)" }}>
-          分析条件
+          {t("hangap.conditions")}
         </h2>
 
         <div className="flex flex-wrap items-end gap-4">
           <label className="text-xs" style={{ color: "var(--text-muted)" }}>
-            サイト（必須・1 つ）
+            {t("floorpeak.siteRequired")}
             <SiteSelect
               sites={logSites?.sites}
               loading={sitesLoading}
@@ -873,11 +881,11 @@ export default function FloorPeakPage() {
           </label>
 
           <div className="text-xs" style={{ color: "var(--text-muted)" }}>
-            選び方
+            {t("floorpeak.mode")}
             <div className="flex gap-1 mt-1">
               {([
-                ["window", "期間からピークを選ぶ"],
-                ["at", "時点を指定する"],
+                ["window", t("floorpeak.mode.window")],
+                ["at", t("floorpeak.mode.at")],
               ] as const).map(([value, label]) => (
                 <button
                   key={value}
@@ -898,7 +906,7 @@ export default function FloorPeakPage() {
           {mode === "window" ? (
             <>
               <label className="text-xs" style={{ color: "var(--text-muted)" }}>
-                期間（開始）
+                {t("hangap.from")}
                 <input
                   type="datetime-local" step={60} value={from}
                   onChange={(e) => setFrom(e.target.value)}
@@ -907,7 +915,7 @@ export default function FloorPeakPage() {
                 />
               </label>
               <label className="text-xs" style={{ color: "var(--text-muted)" }}>
-                期間（終了）
+                {t("hangap.to")}
                 <input
                   type="datetime-local" step={60} value={to}
                   onChange={(e) => setTo(e.target.value)}
@@ -918,7 +926,7 @@ export default function FloorPeakPage() {
             </>
           ) : (
             <label className="text-xs" style={{ color: "var(--text-muted)" }}>
-              時点
+              {t("floorpeak.at")}
               <input
                 type="datetime-local" step={60} value={at}
                 onChange={(e) => setAt(e.target.value)}
@@ -933,28 +941,27 @@ export default function FloorPeakPage() {
             disabled={running || starting || !siteReady}
             className="flex items-center gap-2 px-4 py-2 border rounded-lg text-sm transition-all disabled:opacity-40"
             style={btnStyle}
-            title={siteReady ? undefined : "対象サイトを選んでください"}
+            title={siteReady ? undefined : t("hangap.selectSiteTitle")}
           >
             <Play className="w-4 h-4" />
-            {running ? "実行中..." : "分析を実行"}
+            {running ? t("hangap.running") : t("hangap.run")}
           </button>
         </div>
 
         {sitesError && (
           <p className="text-xs mt-2" style={{ color: "var(--red)" }}>
-            サイト一覧を取得できませんでした（
-            {sitesError instanceof Error ? sitesError.message : String(sitesError)}）
+            {t("hangap.sitesError", { msg: sitesError instanceof Error ? sitesError.message : String(sitesError) })}
           </p>
         )}
         {!siteReady && !sitesError && (
           <p className="text-xs mt-2" style={{ color: "var(--yellow)" }}>
-            対象サイトを 1 つ選ぶと分析を実行できます（サイト全体のピークは複数サイトでは定義できません）。
+            {t("floorpeak.selectSiteHint")}
           </p>
         )}
 
         {mode === "window" && (
           <div className="flex flex-wrap items-center gap-2 mt-3">
-            <span className="text-xs" style={{ color: "var(--text-muted)" }}>プリセット:</span>
+            <span className="text-xs" style={{ color: "var(--text-muted)" }}>{t("hangap.presets")}</span>
             {PRESETS.map((p) => (
               <button
                 key={p.label}
@@ -966,7 +973,7 @@ export default function FloorPeakPage() {
                 className="px-3 py-1 rounded border text-xs transition-all"
                 style={{ borderColor: "var(--chart-grid)", color: "var(--text-secondary)" }}
               >
-                {p.label}
+                {t(p.label)}
               </button>
             ))}
             <button
@@ -974,15 +981,15 @@ export default function FloorPeakPage() {
               className="px-3 py-1 rounded border text-xs transition-all"
               style={{ borderColor: "var(--chart-grid)", color: "var(--text-secondary)" }}
             >
-              クリア
+              {t("hangap.clear")}
             </button>
           </div>
         )}
 
         <p className="text-xs mt-2" style={{ color: "var(--text-muted)" }}>
           {mode === "window"
-            ? "期間はログの時刻表記（タイムゾーンなし）で指定します。半開区間 [開始, 終了) で、終了時刻ちょうどのサンプルは含みません。両方とも省略すると全データが対象です。"
-            : "指定した時点に最も近いサンプル（バケット）を選びます。期間の指定は無視されます。ずれが大きいときは警告に出ます。"}
+            ? t("floorpeak.windowNote")
+            : t("floorpeak.atNote")}
         </p>
       </section>
 
@@ -993,7 +1000,7 @@ export default function FloorPeakPage() {
         >
           <AlertTriangle className="w-5 h-5 shrink-0" style={{ color: "var(--red)" }} />
           <div>
-            <p className="text-sm font-semibold" style={{ color: "var(--red)" }}>分析を開始できませんでした</p>
+            <p className="text-sm font-semibold" style={{ color: "var(--red)" }}>{t("hangap.startFailed")}</p>
             <p className="text-sm mt-1" style={{ color: "var(--text-primary)" }}>{startError}</p>
           </div>
         </div>
@@ -1006,9 +1013,9 @@ export default function FloorPeakPage() {
         >
           <AlertTriangle className="w-5 h-5 shrink-0" style={{ color: "var(--yellow)" }} />
           <div>
-            <p className="text-sm font-semibold" style={{ color: "var(--yellow)" }}>別の分析が実行中です</p>
+            <p className="text-sm font-semibold" style={{ color: "var(--yellow)" }}>{t("hangap.conflictTitle")}</p>
             <p className="text-sm mt-1" style={{ color: "var(--text-primary)" }}>
-              {conflict} 下に実行中のジョブの進捗を表示しています。
+              {t("hangap.conflictNote", { msg: conflict })}
             </p>
           </div>
         </div>
@@ -1019,21 +1026,20 @@ export default function FloorPeakPage() {
           <div className="flex items-center gap-3">
             <RefreshCw className="w-4 h-4 animate-spin" style={{ color: "var(--cyan)" }} />
             <span className="text-sm" style={{ color: "var(--text-primary)" }}>
-              {PHASE_LABELS[job.phase] ?? job.phase}
+              {PHASE_LABELS[job.phase] ? t(PHASE_LABELS[job.phase]) : job.phase}
             </span>
             <span className="text-sm font-mono" style={{ color: "var(--text-secondary)" }}>
-              経過 {elapsedSec ?? 0} 秒
+              {t("hangap.elapsed", { n: elapsedSec ?? 0 })}
             </span>
             {job.started_at && (
               <span className="text-xs" style={{ color: "var(--text-muted)" }}>
-                開始 {toLocalString(job.started_at, timezone)}
+                {t("hangap.startedAt", { time: toLocalString(job.started_at, timezone) })}
               </span>
             )}
           </div>
           {pollStopped && (
             <p className="text-xs mt-2" style={{ color: "var(--yellow)" }}>
-              自動更新を停止しました（{Math.floor(POLL_LIMIT_MS / 60000)} 分経過）。
-              「状態を再取得」で最新の状態を確認してください。
+              {t("hangap.pollStopped", { n: Math.floor(POLL_LIMIT_MS / 60000) })}
             </p>
           )}
         </section>
@@ -1047,13 +1053,13 @@ export default function FloorPeakPage() {
           <AlertTriangle className="w-6 h-6 shrink-0" style={{ color: "var(--red)" }} />
           <div>
             <p className="text-base font-semibold" style={{ color: "var(--red)" }}>
-              分析は完了していません（ピークが無かったのではありません）
+              {t("floorpeak.failedTitle")}
             </p>
             <p className="text-sm mt-2 whitespace-pre-wrap" style={{ color: "var(--text-primary)" }}>
-              {job.error ?? "原因が記録されていません。"}
+              {job.error ?? t("hangap.noErrorRecorded")}
             </p>
             <p className="text-xs mt-2" style={{ color: "var(--text-muted)" }}>
-              指定したサイトや期間にログが無い場合もここに来ます。
+              {t("floorpeak.failedNote")}
             </p>
           </div>
         </section>
@@ -1071,7 +1077,7 @@ export default function FloorPeakPage() {
           <ResultView result={result} source={{ kind: "job", jobId: job.job_id }} />
           {job.finished_at && (
             <p className="text-xs font-mono text-right mb-4" style={{ color: "var(--text-muted)" }}>
-              完了 {toLocalString(job.finished_at, timezone)}
+              {t("hangap.finishedAt", { time: toLocalString(job.finished_at, timezone) })}
             </p>
           )}
         </>
@@ -1082,8 +1088,7 @@ export default function FloorPeakPage() {
           className="border rounded-lg py-16 text-center text-sm"
           style={{ ...cardStyle, color: "var(--text-muted)" }}
         >
-          サイトと期間を選んで「分析を実行」を押すと、その期間で最も混雑した時点の
-          フロア別 AP 接続端末数を表示します。過去の結果は下の「保存済みの分析結果」から表示できます。
+          {t("floorpeak.emptyHint")}
         </div>
       )}
 

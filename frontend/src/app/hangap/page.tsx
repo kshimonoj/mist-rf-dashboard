@@ -9,24 +9,26 @@ import useSWR from "swr";
 import {
   deleteHangapSavedResult, fetchHangapJob, fetchHangapLogSites, fetchHangapSavedResults,
   getHangapSavedDownloadUrl, startHangapAnalysis, fetchSiteAps,
-  downloadPseudonymized, getPseudonymizedResultUrl, PSEUDONYMIZE_NOTICE,
+  downloadPseudonymized, getPseudonymizedResultUrl,
   HangapAnalyzeBody, HangapJob, HangapLogSite, HangapLogSites, HangapPhase,
   HangapSavedResult, HangapSummary,
 } from "@/lib/api";
 import HangapResultTable from "@/app/components/HangapResultTable";
-import MaskToggle from "@/app/components/MaskToggle";
-import ThemeToggle from "@/app/components/ThemeToggle";
-import TabNav from "@/app/components/TabNav";
 import DownloadLink from "@/app/components/DownloadLink";
 import { toLocalString } from "@/lib/time";
 import { useTimezone, useMask } from "@/app/providers";
-import { DOWNLOAD_DISABLED_TITLE, prefetchForMask } from "@/lib/mask";
+import { useI18n } from "@/app/i18n";
+import { hangapColumnLabel } from "@/lib/hangapLabels";
+import { prefetchForMask } from "@/lib/mask";
+import { flag } from "@/lib/m3e";
+
+type TFn = ReturnType<typeof useI18n>["t"];
 
 const PHASE_LABELS: Record<HangapPhase, string> = {
-  loading: "読み込み中",
-  neighbors: "近傍判定中",
-  detecting: "検出中",
-  writing: "書き出し中",
+  loading: "hangap.phase.loading",
+  neighbors: "hangap.phase.neighbors",
+  detecting: "hangap.phase.detecting",
+  writing: "hangap.phase.writing",
 };
 
 /**
@@ -34,16 +36,16 @@ const PHASE_LABELS: Record<HangapPhase, string> = {
  * 既定値がそのまま効く）。実際に適用された条件は結果の「分析条件」に出る。
  */
 const ADVANCED_FIELDS = [
-  { key: "min_zero_samples", label: "連続ゼロ数", placeholder: "5" },
-  { key: "min_zero_samples_high_traffic", label: "連続ゼロ数(高トラフィック)", placeholder: "3" },
-  { key: "high_traffic_clients", label: "高トラフィック端末数", placeholder: "5" },
-  { key: "event_window_minutes", label: "イベント窓(分)", placeholder: "30" },
-  { key: "exodus_threshold", label: "退場判定しきい値", placeholder: "-0.5" },
-  { key: "gap_factor", label: "gap factor", placeholder: "1.5" },
-  { key: "neighbor_count", label: "近傍AP台数", placeholder: "4" },
-  { key: "max_distance_m", label: "距離上限(m)", placeholder: "25" },
-  { key: "neighbor_client_threshold", label: "周辺端末しきい値", placeholder: "1.0" },
-  { key: "truncated_warn_ratio", label: "打ち切り警告比率", placeholder: "0.3" },
+  { key: "min_zero_samples", label: "hangap.adv.min_zero_samples", placeholder: "5" },
+  { key: "min_zero_samples_high_traffic", label: "hangap.adv.min_zero_samples_high_traffic", placeholder: "3" },
+  { key: "high_traffic_clients", label: "hangap.adv.high_traffic_clients", placeholder: "5" },
+  { key: "event_window_minutes", label: "hangap.adv.event_window_minutes", placeholder: "30" },
+  { key: "exodus_threshold", label: "hangap.adv.exodus_threshold", placeholder: "-0.5" },
+  { key: "gap_factor", label: "hangap.adv.gap_factor", placeholder: "1.5" },
+  { key: "neighbor_count", label: "hangap.adv.neighbor_count", placeholder: "4" },
+  { key: "max_distance_m", label: "hangap.adv.max_distance_m", placeholder: "25" },
+  { key: "neighbor_client_threshold", label: "hangap.adv.neighbor_client_threshold", placeholder: "1.0" },
+  { key: "truncated_warn_ratio", label: "hangap.adv.truncated_warn_ratio", placeholder: "0.3" },
 ] as const;
 
 type AdvancedKey = (typeof ADVANCED_FIELDS)[number]["key"];
@@ -60,9 +62,9 @@ const JOB_STORAGE_KEY = "hangap:job_id";
 
 /** 期間のプリセット（値を入れるだけで自動実行はしない） */
 const PRESETS = [
-  { label: "直近1時間", hours: 1 },
-  { label: "直近6時間", hours: 6 },
-  { label: "直近24時間", hours: 24 },
+  { label: "hangap.preset.1h", hours: 1 },
+  { label: "hangap.preset.6h", hours: 6 },
+  { label: "hangap.preset.24h", hours: 24 },
 ] as const;
 
 const cardStyle = { borderColor: "var(--border-cyan)", backgroundColor: "var(--bg-card)" };
@@ -116,9 +118,9 @@ type SiteSelection = "all" | string[] | null;
 const siteLabel = (site: HangapLogSite) => site.site_name || site.site_id;
 
 /** 「AP 4 台 / 2026-08-15 20:06 〜 21:56」。どれを選ぶべきか判断するための情報 */
-function siteDetail(site: HangapLogSite): string {
+function siteDetail(site: HangapLogSite, t: TFn): string {
   const range = formatDataRange([site.first, site.last]);
-  return `AP ${site.ap_count} 台` + (range ? ` / ${range}` : "");
+  return t("hangap.apCount", { n: site.ap_count }) + (range ? ` / ${range}` : "");
 }
 
 function SiteSelect({
@@ -130,17 +132,18 @@ function SiteSelect({
   onChange: (next: SiteSelection) => void;
   onRefresh: () => void;
 }) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const list = sites ?? [];
 
   const summary = (() => {
-    if (value === "all") return "すべてのサイト";
-    if (value === null || value.length === 0) return "選択してください";
+    if (value === "all") return t("hangap.allSites");
+    if (value === null || value.length === 0) return t("hangap.selectPrompt");
     if (value.length === 1) {
       const hit = list.find((s) => s.site_id === value[0]);
       return hit ? siteLabel(hit) : value[0];
     }
-    return `${value.length} サイトを選択`;
+    return t("hangap.nSites", { n: value.length });
   })();
 
   const toggle = (siteId: string) => {
@@ -168,7 +171,7 @@ function SiteSelect({
           color: value === null ? "var(--text-muted)" : "var(--text-primary)",
         }}
       >
-        <span className="truncate">{loading && !sites ? "読み込み中..." : summary}</span>
+        <span className="truncate">{loading && !sites ? t("common.loading") : summary}</span>
         <ChevronDown className="w-4 h-4 ml-auto shrink-0" />
       </button>
 
@@ -182,7 +185,7 @@ function SiteSelect({
           >
             <div className="flex items-center gap-2 px-1 pb-2">
               <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>
-                収集済みログに含まれるサイト（監視対象の一覧ではありません）
+                {t("hangap.siteListNote")}
               </span>
               <button
                 onClick={onRefresh}
@@ -190,7 +193,7 @@ function SiteSelect({
                 style={{ borderColor: "var(--border-cyan)", color: "var(--cyan)" }}
               >
                 <RefreshCw className={`w-3 h-3 ${loading ? "animate-spin" : ""}`} />
-                再取得
+                {t("hangap.refetch")}
               </button>
             </div>
 
@@ -199,15 +202,15 @@ function SiteSelect({
               className="w-full text-left px-2 py-1.5 mb-1 rounded border text-xs"
               style={rowStyle(value === "all")}
             >
-              <span style={{ color: "var(--text-primary)" }}>すべてのサイト</span>
+              <span style={{ color: "var(--text-primary)" }}>{t("hangap.allSites")}</span>
               <span className="block text-[10px]" style={{ color: "var(--text-muted)" }}>
-                {list.length} サイト / AP {list.reduce((n, s) => n + s.ap_count, 0)} 台
+                {t("hangap.allSitesDetail", { sites: list.length, aps: list.reduce((n, s) => n + s.ap_count, 0) })}
               </span>
             </button>
 
             {list.length === 0 && (
               <p className="px-2 py-3 text-xs" style={{ color: "var(--text-muted)" }}>
-                {loading ? "読み込み中..." : "ログにサイトが見つかりません"}
+                {loading ? t("common.loading") : t("hangap.noSitesInLog")}
               </p>
             )}
 
@@ -233,7 +236,7 @@ function SiteSelect({
                       className="block text-[10px] font-mono"
                       style={{ color: "var(--text-muted)" }}
                     >
-                      {siteDetail(site)}
+                      {siteDetail(site, t)}
                     </span>
                   </span>
                 </label>
@@ -275,36 +278,41 @@ function Breakdown({ title, counts }: { title: string; counts: Record<string, nu
 
 /** データ範囲・間隔・ギャップ。数字だけを見て誤読しないための前提情報 */
 function DataInfo({ summary }: { summary: HangapSummary }) {
+  const { t } = useI18n();
   const l = summary.loader;
   const period = (p: (string | null)[] | null) =>
-    p ? `${p[0] ?? "-"} 〜 ${p[1] ?? "-"}` : "（なし）";
+    p ? `${p[0] ?? "-"} 〜 ${p[1] ?? "-"}` : t("hangap.none");
   const rows: [string, string][] = [
-    ["ファイル数", `${l.files_scanned}（種別不明 ${l.unclassified}）`],
-    ["metrics 行数", `${l.metrics_rows.toLocaleString()} / AP ${l.ap_count} 台`],
-    ["events 行数", l.events_rows.toLocaleString()],
+    [t("hangap.info.files"), t("hangap.info.filesValue", { n: l.files_scanned, u: l.unclassified })],
+    [t("hangap.info.metricsRows"), `${l.metrics_rows.toLocaleString()} / ${t("hangap.apCount", { n: l.ap_count })}`],
+    [t("hangap.info.eventsRows"), l.events_rows.toLocaleString()],
     [
-      "推定サンプリング間隔",
+      t("hangap.info.interval"),
       l.sampling_interval_seconds === null
-        ? "不明"
-        : `${l.sampling_interval_seconds} 秒` +
+        ? t("hangap.info.unknown")
+        : t("hangap.info.seconds", { n: l.sampling_interval_seconds }) +
           (l.interval_groups.length > 1
-            ? `（混在: ${l.interval_groups.map((g) => `${g.interval_seconds}s×${g.ap_count}台`).join(" / ")}）`
+            ? t("hangap.info.mixed", {
+                groups: l.interval_groups
+                  .map((g) => t("hangap.info.groupAps", { s: g.interval_seconds, n: g.ap_count }))
+                  .join(" / "),
+              })
             : ""),
     ],
     [
-      "ギャップ",
-      `${l.gaps.count} 件 / 欠測サンプル ${l.gaps.total_missing_samples} / 最大 ${l.gaps.max_seconds} 秒`,
+      t("hangap.info.gaps"),
+      t("hangap.info.gapsValue", { count: l.gaps.count, missing: l.gaps.total_missing_samples, max: l.gaps.max_seconds }),
     ],
-    ["metrics 期間", period(l.metrics_period)],
-    ["events 期間", period(l.events_period)],
+    [t("hangap.info.metricsPeriod"), period(l.metrics_period)],
+    [t("hangap.info.eventsPeriod"), period(l.events_period)],
     [
       "rf_neighbors",
-      `${l.rf_neighbors_rows.toLocaleString()} 行（最終 ${l.rf_neighbors_latest ?? "-"}）`,
+      t("hangap.info.rfValue", { n: l.rf_neighbors_rows.toLocaleString(), latest: l.rf_neighbors_latest ?? "-" }),
     ],
   ];
   return (
     <div className="border rounded-lg p-4" style={cardStyle}>
-      <p className="text-xs mb-3" style={{ color: "var(--text-muted)" }}>データ情報</p>
+      <p className="text-xs mb-3" style={{ color: "var(--text-muted)" }}>{t("hangap.info.title")}</p>
       <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5 text-sm">
         {rows.map(([label, value]) => (
           <div key={label} className="flex gap-3">
@@ -321,6 +329,7 @@ function DataInfo({ summary }: { summary: HangapSummary }) {
 
 /** 警告。**結果テーブルより上に出す**（前提を知らずに数字だけ見ると誤読する） */
 function Warnings({ warnings }: { warnings: string[] }) {
+  const { t } = useI18n();
   if (warnings.length === 0) return null;
   return (
     <section
@@ -330,7 +339,7 @@ function Warnings({ warnings }: { warnings: string[] }) {
       <div className="flex items-center gap-2 mb-2">
         <AlertTriangle className="w-5 h-5" style={{ color: "var(--yellow)" }} />
         <p className="text-sm font-semibold" style={{ color: "var(--yellow)" }}>
-          警告 {warnings.length} 件（結果を共有する前に必ず読むこと）
+          {t("hangap.warnings", { n: warnings.length })}
         </p>
       </div>
       <ul className="space-y-1.5">
@@ -354,9 +363,10 @@ function Warnings({ warnings }: { warnings: string[] }) {
  */
 function SavedResultView({ row, onClose }: { row: HangapSavedResult; onClose: () => void }) {
   const { timezone } = useTimezone();
+  const { t, lang } = useI18n();
   const savedAt = row.saved_at ? toLocalString(row.saved_at, timezone) : row.name;
   const period = (p: (string | null)[] | null) =>
-    p ? `${p[0] ?? "-"} 〜 ${p[1] ?? "-"}` : "（なし）";
+    p ? `${p[0] ?? "-"} 〜 ${p[1] ?? "-"}` : t("hangap.none");
 
   return (
     <section className="mb-8">
@@ -367,10 +377,10 @@ function SavedResultView({ row, onClose }: { row: HangapSavedResult; onClose: ()
         <Clock className="w-5 h-5 shrink-0" style={{ color: "var(--purple)" }} />
         <div>
           <p className="text-sm font-semibold" style={{ color: "var(--purple)" }}>
-            保存済みの分析結果を表示しています（保存日時 {savedAt}）
+            {t("hangap.savedBanner", { time: savedAt })}
           </p>
           <p className="text-xs mt-1" style={{ color: "var(--text-secondary)" }}>
-            これは過去の結果です。いま実行した分析の結果ではありません（{row.name}）。
+            {t("hangap.savedBannerNote", { name: row.name })}
           </p>
         </div>
         <button
@@ -379,30 +389,30 @@ function SavedResultView({ row, onClose }: { row: HangapSavedResult; onClose: ()
           style={{ borderColor: "var(--border-cyan)", color: "var(--cyan)" }}
         >
           <X className="w-4 h-4" />
-          表示をやめる
+          {t("hangap.stopViewing")}
         </button>
       </div>
 
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 mb-4">
-        <Stat label="検出区間数" value={row.detected_intervals} color="var(--cyan)" />
-        <Breakdown title="回復状況" counts={row.recovery_status} />
-        <Breakdown title="周辺AP判定" counts={row.neighbor_verdict} />
-        {row.detection_reason && <Breakdown title="検知理由" counts={row.detection_reason} />}
-        <Stat label="退場疑い" value={row.exodus_suspected} />
-        <Stat label="イベント該当区間" value={row.event_matched_intervals} />
+        <Stat label={t("hangap.stat.detected")} value={row.detected_intervals} color="var(--cyan)" />
+        <Breakdown title={hangapColumnLabel("回復状況", lang)} counts={row.recovery_status} />
+        <Breakdown title={hangapColumnLabel("周辺AP判定", lang)} counts={row.neighbor_verdict} />
+        {row.detection_reason && <Breakdown title={hangapColumnLabel("検知理由", lang)} counts={row.detection_reason} />}
+        <Stat label={t("hangap.stat.exodus")} value={row.exodus_suspected} />
+        <Stat label={t("hangap.stat.eventMatched")} value={row.event_matched_intervals} />
       </div>
 
       {/* 保存時の json に入っている範囲のデータ情報（分析直後の「データ情報」より粗い） */}
       <div className="border rounded-lg p-4 mb-4" style={cardStyle}>
         <p className="text-xs mb-3" style={{ color: "var(--text-muted)" }}>
-          データ情報（保存時に記録された分）
+          {t("hangap.info.savedTitle")}
         </p>
         <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5 text-sm">
           {([
-            ["metrics 期間", period(row.metrics_period)],
-            ["events 期間", period(row.events_period)],
-            ["AP 台数", String(row.ap_count)],
-            ["ファイル数", String(row.files_scanned)],
+            [t("hangap.info.metricsPeriod"), period(row.metrics_period)],
+            [t("hangap.info.eventsPeriod"), period(row.events_period)],
+            [t("hangap.info.apCount"), String(row.ap_count)],
+            [t("hangap.info.files"), String(row.files_scanned)],
           ] as [string, string][]).map(([label, value]) => (
             <div key={label} className="flex gap-3">
               <dt className="shrink-0" style={{ color: "var(--text-muted)" }}>{label}</dt>
@@ -416,7 +426,7 @@ function SavedResultView({ row, onClose }: { row: HangapSavedResult; onClose: ()
 
       <div className="flex flex-wrap items-center gap-3 mb-4">
         <span className="text-xs font-mono" style={{ color: "var(--text-muted)" }}>
-          {row.condition_text || "分析条件は記録されていません"}
+          {row.condition_text || t("hangap.noCondition")}
         </span>
       </div>
 
@@ -442,6 +452,7 @@ function SavedResults({
 }) {
   const { timezone } = useTimezone();
   const { masked } = useMask();
+  const { t, lang } = useI18n();
   const [deleting, setDeleting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pseudonymizing, setPseudonymizing] = useState<string | null>(null);
@@ -472,7 +483,7 @@ function SavedResults({
 
   const handleDelete = async (row: HangapSavedResult) => {
     const when = row.saved_at ? toLocalString(row.saved_at, timezone) : row.name;
-    if (!window.confirm(`${when} の分析結果を削除します。\nxlsx / csv / json をまとめて削除し、元に戻せません。よろしいですか？`)) {
+    if (!window.confirm(t("hangap.saved.confirmDelete", { when }))) {
       return;
     }
     setDeleting(row.name);
@@ -495,10 +506,10 @@ function SavedResults({
       <div className="flex items-center gap-2 mb-3">
         <Archive className="w-4 h-4" style={{ color: "var(--cyan)" }} />
         <h2 className="text-sm font-display font-semibold tracking-wider" style={{ color: "var(--cyan)" }}>
-          保存済みの分析結果
+          {t("hangap.saved.title")}
         </h2>
         <span className="text-xs" style={{ color: "var(--text-muted)" }}>
-          分析が完了すると自動で保存されます（古いものから順に整理されます）。行をクリックすると画面上に表示します
+          {t("hangap.saved.note")}
         </span>
         <button
           onClick={() => mutate()}
@@ -506,14 +517,13 @@ function SavedResults({
           style={linkStyle}
         >
           <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? "animate-spin" : ""}`} />
-          再取得
+          {t("hangap.refetch")}
         </button>
       </div>
 
       {/* 仮名化 ≠ 匿名化。落とす人がREADMEを読むとは限らないので導線の隣に置く */}
       <p className="text-xs mb-3 leading-relaxed" style={{ color: "var(--text-muted)" }}>
-        「仮名化 csv」は AP名・サイト名・時刻を置き換えた csv をその場で作って返します
-        （xlsx はタイトル・分析条件の自由記述が仮名化できないため対象外です）。{PSEUDONYMIZE_NOTICE}
+        {t("hangap.saved.pseudoNote")}{t("pseudo.notice")}
       </p>
 
       {error && (
@@ -525,14 +535,22 @@ function SavedResults({
           className="border rounded-lg py-10 text-center text-sm"
           style={{ ...cardStyle, color: "var(--text-muted)" }}
         >
-          {isLoading ? "読み込み中..." : "保存済みの分析結果はありません"}
+          {isLoading ? t("common.loading") : t("hangap.saved.empty")}
         </div>
       ) : (
         <div className="border rounded-lg overflow-x-auto" style={cardStyle}>
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b text-left" style={{ borderColor: "var(--chart-grid)" }}>
-                {["保存日時", "検出区間数", "回復状況", "警告", "分析条件", "サイズ", ""].map((h) => (
+                {[
+                  t("hangap.saved.col.savedAt"),
+                  t("hangap.stat.detected"),
+                  hangapColumnLabel("回復状況", lang),
+                  t("hangap.saved.col.warnings"),
+                  t("hangap.saved.col.condition"),
+                  t("hangap.saved.col.size"),
+                  "",
+                ].map((h) => (
                   <th key={h} className="py-3 px-3 font-normal whitespace-nowrap" style={{ color: "var(--text-muted)" }}>
                     {h}
                   </th>
@@ -550,7 +568,7 @@ function SavedResults({
                       viewingName === row.name ? "rgba(0,212,255,0.08)" : undefined,
                   }}
                   onClick={() => onView(row)}
-                  title="クリックするとこの結果を画面上に表示します"
+                  title={t("hangap.saved.rowTitle")}
                 >
                   <td className="py-2.5 px-3 whitespace-nowrap font-mono text-xs" style={{ color: "var(--text-primary)" }}>
                     {row.saved_at ? toLocalString(row.saved_at, timezone) : row.name}
@@ -592,7 +610,7 @@ function SavedResults({
                         }
                       >
                         <Eye className="w-3.5 h-3.5" />
-                        {viewingName === row.name ? "表示中" : "表示"}
+                        {viewingName === row.name ? t("hangap.saved.viewing") : t("hangap.saved.view")}
                       </button>
                       {(["xlsx", "csv"] as const).map((format) => (
                         <DownloadLink
@@ -610,12 +628,12 @@ function SavedResults({
                       <button
                         onClick={() => handlePseudonymize(row)}
                         disabled={masked || pseudonymizing === row.name || row.files.csv === undefined}
-                        title={masked ? DOWNLOAD_DISABLED_TITLE : PSEUDONYMIZE_NOTICE}
+                        title={masked ? t("mask.downloadDisabled") : t("pseudo.notice")}
                         className="flex items-center gap-1 px-2 py-1 border rounded text-xs disabled:opacity-40"
                         style={{ borderColor: "var(--green)", color: "var(--green)" }}
                       >
                         <ShieldCheck className={`w-3.5 h-3.5 ${pseudonymizing === row.name ? "animate-pulse" : ""}`} />
-                        {pseudonymizing === row.name ? "仮名化中..." : "仮名化 csv"}
+                        {pseudonymizing === row.name ? t("pseudo.busy") : t("hangap.saved.pseudoCsv")}
                       </button>
                       <button
                         onClick={() => handleDelete(row)}
@@ -624,7 +642,7 @@ function SavedResults({
                         style={{ borderColor: "var(--red)", color: "var(--red)" }}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                        削除
+                        {t("env.delete")}
                       </button>
                     </div>
                   </td>
@@ -641,6 +659,7 @@ function SavedResults({
 export default function HangApPage() {
   const { timezone } = useTimezone();
   const { masked } = useMask();
+  const { t, lang } = useI18n();
 
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
@@ -785,7 +804,7 @@ export default function HangApPage() {
         if (raw === "") continue;
         const n = Number(raw);
         if (!Number.isFinite(n)) {
-          setStartError(`${f.label}: 数値で指定してください（${raw}）`);
+          setStartError(t("hangap.numberRequired", { label: t(f.label), raw }));
           return;
         }
         (body as Record<AdvancedKey, number>)[f.key] = n;
@@ -793,7 +812,7 @@ export default function HangApPage() {
       if (!highTrafficRule) body.high_traffic_rule = false;
       const started = await startHangapAnalysis(body);
       if (started.conflict) {
-        setConflict(started.message ?? "別の分析が実行中です。");
+        setConflict(started.message ?? t("hangap.conflictDefault"));
       }
       if (started.job_id) {
         attach(started.job_id);
@@ -827,38 +846,28 @@ export default function HangApPage() {
       <header className="flex items-center justify-between mb-8">
         <div className="flex items-center gap-2">
           <WifiOff className="w-5 h-5" style={{ color: "var(--cyan)" }} />
-          <h1 className="font-display font-bold text-2xl" style={{ color: "var(--text-primary)" }}>
+          <h1 className="m3-page-title">
             Hang AP
           </h1>
         </div>
         <div className="flex items-center gap-2 flex-nowrap">
           <p className="text-xs mr-2 whitespace-nowrap" style={{ color: "var(--text-muted)" }}>
-            収集済みログを分析（実行したときだけ走ります）
+            {t("hangap.subtitle")}
           </p>
-          <button
-            onClick={reloadJob}
-            disabled={!jobId}
-            className="flex items-center gap-2 px-3 py-2 border rounded-lg text-sm transition-all disabled:opacity-40 whitespace-nowrap"
-            style={btnStyle}
-          >
-            <RefreshCw className={`w-4 h-4 ${jobLoading ? "animate-spin" : ""}`} />
-            状態を再取得
-          </button>
-          <MaskToggle />
-          <ThemeToggle />
+          <m3e-button variant="outlined" onClick={reloadJob} disabled={flag(!jobId)}>
+            <span slot="icon" className="inline-flex"><RefreshCw className={`w-4 h-4 ${jobLoading ? "animate-spin" : ""}`} /></span>
+            {t("common.reload")}
+          </m3e-button>
         </div>
       </header>
-
-      <TabNav />
-
       {/* 分析条件 */}
       <section className="border rounded-lg p-4 mb-6" style={cardStyle}>
         <h2 className="text-sm font-display font-semibold mb-3 tracking-wider" style={{ color: "var(--cyan)" }}>
-          分析条件
+          {t("hangap.conditions")}
         </h2>
         <div className="flex flex-wrap items-end gap-4">
           <label className="text-xs" style={{ color: "var(--text-muted)" }}>
-            期間（開始）
+            {t("hangap.from")}
             <input
               type="datetime-local"
               step={60}
@@ -869,7 +878,7 @@ export default function HangApPage() {
             />
           </label>
           <label className="text-xs" style={{ color: "var(--text-muted)" }}>
-            期間（終了）
+            {t("hangap.to")}
             <input
               type="datetime-local"
               step={60}
@@ -880,7 +889,7 @@ export default function HangApPage() {
             />
           </label>
           <label className="text-xs" style={{ color: "var(--text-muted)" }}>
-            サイト
+            {t("hangap.site")}
             <SiteSelect
               sites={logSites?.sites}
               loading={sitesLoading}
@@ -894,28 +903,27 @@ export default function HangApPage() {
             disabled={running || starting || !siteReady}
             className="flex items-center gap-2 px-4 py-2 border rounded-lg text-sm transition-all disabled:opacity-40"
             style={btnStyle}
-            title={siteReady ? undefined : "対象サイトを選んでください"}
+            title={siteReady ? undefined : t("hangap.selectSiteTitle")}
           >
             <Play className="w-4 h-4" />
-            {running ? "実行中..." : "分析を実行"}
+            {running ? t("hangap.running") : t("hangap.run")}
           </button>
         </div>
 
         {sitesError && (
           <p className="text-xs mt-2" style={{ color: "var(--red)" }}>
-            サイト一覧を取得できませんでした（
-            {sitesError instanceof Error ? sitesError.message : String(sitesError)}）
+            {t("hangap.sitesError", { msg: sitesError instanceof Error ? sitesError.message : String(sitesError) })}
           </p>
         )}
         {!siteReady && !sitesError && (
           <p className="text-xs mt-2" style={{ color: "var(--yellow)" }}>
-            対象サイトを選ぶと分析を実行できます。全サイトを対象にする場合は「すべてのサイト」を選んでください。
+            {t("hangap.selectSiteHint")}
           </p>
         )}
 
         {/* プリセット。値を入れるだけで、分析は実行しない */}
         <div className="flex flex-wrap items-center gap-2 mt-3">
-          <span className="text-xs" style={{ color: "var(--text-muted)" }}>プリセット:</span>
+          <span className="text-xs" style={{ color: "var(--text-muted)" }}>{t("hangap.presets")}</span>
           {PRESETS.map((p) => (
             <button
               key={p.label}
@@ -927,7 +935,7 @@ export default function HangApPage() {
               className="px-3 py-1 rounded border text-xs transition-all"
               style={{ borderColor: "var(--chart-grid)", color: "var(--text-secondary)" }}
             >
-              {p.label}
+              {t(p.label)}
             </button>
           ))}
           <button
@@ -935,19 +943,17 @@ export default function HangApPage() {
             className="px-3 py-1 rounded border text-xs transition-all"
             style={{ borderColor: "var(--chart-grid)", color: "var(--text-secondary)" }}
           >
-            クリア
+            {t("hangap.clear")}
           </button>
           {dataRange && (
             <span className="ml-2 text-xs font-mono" style={{ color: "var(--text-muted)" }}>
-              データ範囲: {dataRange}
+              {t("hangap.dataRange", { range: dataRange })}
             </span>
           )}
         </div>
 
         <p className="text-xs mt-2" style={{ color: "var(--text-muted)" }}>
-          期間はログの時刻表記（タイムゾーンなし）で指定します。両方とも省略すると全データが対象です。
-          期間を指定した場合はその期間のサンプルだけで分析するため、期間の先頭で始まる区間は検出されず、
-          終了時点でゼロが続く区間は「継続中」になります。
+          {t("hangap.periodNote")}
         </p>
 
         <button
@@ -956,13 +962,13 @@ export default function HangApPage() {
           style={{ color: "var(--cyan)" }}
         >
           {showAdvanced ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-          詳細設定
+          {t("hangap.advanced")}
         </button>
         {showAdvanced && (
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-3">
             {ADVANCED_FIELDS.map((f) => (
               <label key={f.key} className="text-xs" style={{ color: "var(--text-muted)" }}>
-                {f.label}
+                {t(f.label)}
                 <input
                   value={advanced[f.key]}
                   onChange={(e) => setAdvanced((v) => ({ ...v, [f.key]: e.target.value }))}
@@ -982,10 +988,10 @@ export default function HangApPage() {
                 checked={highTrafficRule}
                 onChange={(e) => setHighTrafficRule(e.target.checked)}
               />
-              高トラフィック時の短縮閾値を使う（直前/直後の端末数が多い AP は、少ない連続ゼロ数でも検出）
+              {t("hangap.highTrafficRule")}
             </label>
             <p className="col-span-2 sm:col-span-4 text-xs" style={{ color: "var(--text-muted)" }}>
-              空欄の項目は既定値（薄字）で分析します。実際に適用された条件は結果の「分析条件」に出ます。
+              {t("hangap.advancedNote")}
             </p>
           </div>
         )}
@@ -998,7 +1004,7 @@ export default function HangApPage() {
         >
           <AlertTriangle className="w-5 h-5 shrink-0" style={{ color: "var(--red)" }} />
           <div>
-            <p className="text-sm font-semibold" style={{ color: "var(--red)" }}>分析を開始できませんでした</p>
+            <p className="text-sm font-semibold" style={{ color: "var(--red)" }}>{t("hangap.startFailed")}</p>
             <p className="text-sm mt-1" style={{ color: "var(--text-primary)" }}>{startError}</p>
           </div>
         </div>
@@ -1011,9 +1017,9 @@ export default function HangApPage() {
         >
           <AlertTriangle className="w-5 h-5 shrink-0" style={{ color: "var(--yellow)" }} />
           <div>
-            <p className="text-sm font-semibold" style={{ color: "var(--yellow)" }}>別の分析が実行中です</p>
+            <p className="text-sm font-semibold" style={{ color: "var(--yellow)" }}>{t("hangap.conflictTitle")}</p>
             <p className="text-sm mt-1" style={{ color: "var(--text-primary)" }}>
-              {conflict} 下に実行中のジョブの進捗を表示しています。
+              {t("hangap.conflictNote", { msg: conflict })}
             </p>
           </div>
         </div>
@@ -1025,25 +1031,24 @@ export default function HangApPage() {
           <div className="flex items-center gap-3">
             <RefreshCw className="w-4 h-4 animate-spin" style={{ color: "var(--cyan)" }} />
             <span className="text-sm" style={{ color: "var(--text-primary)" }}>
-              {PHASE_LABELS[job.phase] ?? job.phase}
+              {PHASE_LABELS[job.phase] ? t(PHASE_LABELS[job.phase]) : job.phase}
             </span>
             <span className="text-sm font-mono" style={{ color: "var(--text-secondary)" }}>
-              経過 {elapsedSec ?? 0} 秒
+              {t("hangap.elapsed", { n: elapsedSec ?? 0 })}
             </span>
             {job.started_at && (
               <span className="text-xs" style={{ color: "var(--text-muted)" }}>
-                開始 {toLocalString(job.started_at, timezone)}
+                {t("hangap.startedAt", { time: toLocalString(job.started_at, timezone) })}
               </span>
             )}
           </div>
           {pollStopped && (
             <p className="text-xs mt-2" style={{ color: "var(--yellow)" }}>
-              自動更新を停止しました（{Math.floor(POLL_LIMIT_MS / 60000)} 分経過）。
-              「状態を再取得」で最新の状態を確認してください。
+              {t("hangap.pollStopped", { n: Math.floor(POLL_LIMIT_MS / 60000) })}
             </p>
           )}
           <p className="text-xs mt-2" style={{ color: "var(--text-muted)" }}>
-            分析はサーバ側で実行しています。この画面を離れても中断されません。
+            {t("hangap.serverSide")}
           </p>
         </section>
       )}
@@ -1057,13 +1062,13 @@ export default function HangApPage() {
           <AlertTriangle className="w-6 h-6 shrink-0" style={{ color: "var(--red)" }} />
           <div>
             <p className="text-base font-semibold" style={{ color: "var(--red)" }}>
-              分析は完了していません（検出0件ではありません）
+              {t("hangap.failedTitle")}
             </p>
             <p className="text-sm mt-2 whitespace-pre-wrap" style={{ color: "var(--text-primary)" }}>
-              {job.error ?? "原因が記録されていません。"}
+              {job.error ?? t("hangap.noErrorRecorded")}
             </p>
             <p className="text-xs mt-2" style={{ color: "var(--text-muted)" }}>
-              分析対象のログが存在しない場合もここに来ます。ハングが無かったという意味ではありません。
+              {t("hangap.failedNote")}
             </p>
           </div>
         </section>
@@ -1081,12 +1086,12 @@ export default function HangApPage() {
       {!viewingSaved && summary && job && (
         <>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 mb-4">
-            <Stat label="検出区間数" value={summary.detected_intervals} color="var(--cyan)" />
-            <Breakdown title="回復状況" counts={summary.recovery_status} />
-            <Breakdown title="周辺AP判定" counts={summary.neighbor_verdict} />
-            {summary.detection_reason && <Breakdown title="検知理由" counts={summary.detection_reason} />}
-            <Stat label="退場疑い" value={summary.exodus_suspected} />
-            <Stat label="イベント該当区間" value={summary.event_matched_intervals} />
+            <Stat label={t("hangap.stat.detected")} value={summary.detected_intervals} color="var(--cyan)" />
+            <Breakdown title={hangapColumnLabel("回復状況", lang)} counts={summary.recovery_status} />
+            <Breakdown title={hangapColumnLabel("周辺AP判定", lang)} counts={summary.neighbor_verdict} />
+            {summary.detection_reason && <Breakdown title={hangapColumnLabel("検知理由", lang)} counts={summary.detection_reason} />}
+            <Stat label={t("hangap.stat.exodus")} value={summary.exodus_suspected} />
+            <Stat label={t("hangap.stat.eventMatched")} value={summary.event_matched_intervals} />
           </div>
 
           <div className="mb-4">
@@ -1099,7 +1104,7 @@ export default function HangApPage() {
             </span>
             {job.finished_at && (
               <span className="ml-auto text-xs font-mono" style={{ color: "var(--text-muted)" }}>
-                完了 {toLocalString(job.finished_at, timezone)}
+                {t("hangap.finishedAt", { time: toLocalString(job.finished_at, timezone) })}
               </span>
             )}
           </div>
@@ -1114,8 +1119,7 @@ export default function HangApPage() {
           className="border rounded-lg py-16 text-center text-sm"
           style={{ ...cardStyle, color: "var(--text-muted)" }}
         >
-          「分析を実行」を押すと、収集済みのログからハングAPの候補を検出します。
-          過去の結果は下の「保存済みの分析結果」から表示できます。
+          {t("hangap.emptyHint")}
         </div>
       )}
 

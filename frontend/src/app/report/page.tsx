@@ -12,16 +12,17 @@ import {
   ReportResult, ReportSection, RrmSavedResult, REPORT_SECTION_ORDER,
 } from "@/lib/api";
 import DownloadLink from "@/app/components/DownloadLink";
-import MaskToggle from "@/app/components/MaskToggle";
-import TabNav from "@/app/components/TabNav";
-import ThemeToggle from "@/app/components/ThemeToggle";
 import { toLocalString } from "@/lib/time";
 import { useMask, useTimezone } from "@/app/providers";
+import { useI18n } from "@/app/i18n";
+import { flag } from "@/lib/m3e";
+
+type TFn = ReturnType<typeof useI18n>["t"];
 
 const PHASE_LABELS: Record<ReportPhase, string> = {
-  loading: "保存済み結果の読み込み中",
-  building: "スライドの組み立て中",
-  writing: "書き出し中",
+  loading: "report.phase.loading",
+  building: "report.phase.building",
+  writing: "hangap.phase.writing",
 };
 
 const POLL_INTERVAL_MS = 1000;
@@ -36,10 +37,7 @@ const POLL_LIMIT_MS = 5 * 60 * 1000;
  * だけの置き換え）は一切効かない。ボタンだけ止めて選択肢に実名を出し続けると
  * 「マスク中なのに実名が見える」状態が残るため、選択肢ごと隠す。
  */
-const MASK_NOTICE =
-  "マスク表示中はレポートを作成できません。レポートはサーバ側で実データから組み立てるため、" +
-  "画面のマスクが効きません（保存済み結果の一覧も実名になるためここでは表示しません）。" +
-  "作成する場合は上部バナーの「解除」でマスクを解除してください。";
+const MASK_NOTICE_KEY = "report.maskNotice";
 
 const cardStyle = { borderColor: "var(--border-cyan)", backgroundColor: "var(--bg-card)" };
 
@@ -62,52 +60,48 @@ const SECTIONS: SectionSpec[] = [
   {
     section: "hangap",
     label: "Hang AP",
-    description: "接続端末数がゼロのまま戻らない区間",
+    description: "report.desc.hangap",
     field: "hangap_result",
   },
   {
     section: "floorpeak",
     label: "Floor Peak",
-    description: "サイトのピーク時点のフロア別 AP 分布",
+    description: "report.desc.floorpeak",
     field: "floorpeak_result",
   },
   {
     section: "rrm",
     label: "RRM",
-    description: "RRM / RADAR によるチャネル変更",
+    description: "report.desc.rrm",
     field: "rrm_result",
   },
 ];
 
-function formatCount(value: number | undefined, unit: string): string {
-  return `${value ?? 0} ${unit}`;
-}
-
-function hangapOption(row: HangapSavedResult): SavedOption {
+function hangapOption(row: HangapSavedResult, t: TFn): SavedOption {
   return {
     name: row.name,
     saved_at: row.saved_at,
-    detail: `検知 ${formatCount(row.detected_intervals, "件")} / AP ${formatCount(row.ap_count, "台")}`,
+    detail: t("report.opt.hangap", { detected: row.detected_intervals ?? 0, aps: row.ap_count ?? 0 }),
   };
 }
 
-function floorPeakOption(row: FloorPeakSavedResult): SavedOption {
+function floorPeakOption(row: FloorPeakSavedResult, t: TFn): SavedOption {
   return {
     name: row.name,
     saved_at: row.saved_at,
-    detail:
-      `${row.site_label || row.site_name || "-"} / ピーク ${row.peak_time ?? "-"}` +
-      ` / ${formatCount(row.floor_count, "フロア")}`,
+    detail: t("report.opt.floorpeak", {
+      site: row.site_label || row.site_name || "-", peak: row.peak_time ?? "-", floors: row.floor_count ?? 0,
+    }),
   };
 }
 
-function rrmOption(row: RrmSavedResult): SavedOption {
+function rrmOption(row: RrmSavedResult, t: TFn): SavedOption {
   return {
     name: row.name,
     saved_at: row.saved_at,
-    detail:
-      `変更 ${formatCount(row.change_count, "件")} / no-op ${formatCount(row.noop_count, "件")}` +
-      ` / レーダー ${formatCount(row.radar_detected, "件")}`,
+    detail: t("report.opt.rrm", {
+      changes: row.change_count ?? 0, noop: row.noop_count ?? 0, radar: row.radar_detected ?? 0,
+    }),
   };
 }
 
@@ -127,6 +121,7 @@ function ResultSelect({
   disabled: boolean;
 }) {
   const { timezone } = useTimezone();
+  const { t } = useI18n();
   const list = options ?? [];
   const name = `report-${spec.section}`;
 
@@ -145,12 +140,12 @@ function ResultSelect({
         {spec.label}
       </legend>
       <p className="text-xs mb-3" style={{ color: "var(--text-muted)" }}>
-        {spec.description}（1 件だけ選べます）
+        {t("report.onlyOne", { desc: t(spec.description) })}
       </p>
 
       {error != null ? (
         <p className="text-xs mb-2" style={{ color: "var(--red)" }}>
-          保存済み結果を取得できませんでした（{error instanceof Error ? error.message : String(error)}）
+          {t("report.fetchError", { msg: error instanceof Error ? error.message : String(error) })}
         </p>
       ) : null}
 
@@ -165,7 +160,7 @@ function ResultSelect({
             onChange={() => onChange(null)}
           />
           <span className="text-sm" style={{ color: "var(--text-secondary)" }}>
-            選ばない（この章を作らない）
+            {t("report.none")}
           </span>
         </label>
 
@@ -193,7 +188,7 @@ function ResultSelect({
 
         {list.length === 0 && (
           <p className="text-xs py-2" style={{ color: "var(--text-muted)" }}>
-            {loading ? "読み込み中..." : "保存済みの分析結果はありません"}
+            {loading ? t("common.loading") : t("hangap.saved.empty")}
           </p>
         )}
       </div>
@@ -203,16 +198,17 @@ function ResultSelect({
 
 function ResultView({ result, jobId }: { result: ReportResult; jobId: string }) {
   const { timezone } = useTimezone();
+  const { t } = useI18n();
   return (
     <section className="border rounded-lg p-4 mb-6" style={cardStyle}>
       <div className="flex flex-wrap items-center gap-3 mb-3">
         <FileText className="w-4 h-4" style={{ color: "var(--cyan)" }} />
         <h2 className="text-sm font-display font-semibold tracking-wider" style={{ color: "var(--cyan)" }}>
-          レポートができました
+          {t("report.done")}
         </h2>
         <span className="text-xs" style={{ color: "var(--text-muted)" }}>
-          {result.slide_count} スライド
-          {result.generated_at && ` / 生成 ${toLocalString(result.generated_at, timezone)}`}
+          {t("report.slides", { n: result.slide_count })}
+          {result.generated_at && t("report.generated", { time: toLocalString(result.generated_at, timezone) })}
         </span>
         <DownloadLink
           href={getReportDownloadUrl(jobId)}
@@ -225,8 +221,7 @@ function ResultView({ result, jobId }: { result: ReportResult; jobId: string }) 
       </div>
 
       <p className="text-xs mb-3" style={{ color: "var(--text-muted)" }}>
-        レポートは保存されません。必要なファイルはこの場でダウンロードしてください
-        （しばらく経つとサーバから消えます）。
+        {t("report.notSaved")}
       </p>
 
       <ol className="text-sm" style={{ color: "var(--text-secondary)" }}>
@@ -246,6 +241,7 @@ function ResultView({ result, jobId }: { result: ReportResult; jobId: string }) 
 export default function ReportPage() {
   const { timezone } = useTimezone();
   const { masked } = useMask();
+  const { t } = useI18n();
 
   const [selection, setSelection] = useState<Record<ReportSection, string | null>>({
     hangap: null, floorpeak: null, rrm: null,
@@ -270,11 +266,11 @@ export default function ReportPage() {
 
   const options = useMemo(
     () => ({
-      hangap: hangap.data?.map(hangapOption),
-      floorpeak: floorpeak.data?.map(floorPeakOption),
-      rrm: rrm.data?.map(rrmOption),
+      hangap: hangap.data?.map((row) => hangapOption(row, t)),
+      floorpeak: floorpeak.data?.map((row) => floorPeakOption(row, t)),
+      rrm: rrm.data?.map((row) => rrmOption(row, t)),
     }),
-    [hangap.data, floorpeak.data, rrm.data]
+    [hangap.data, floorpeak.data, rrm.data, t]
   );
   const sources = { hangap, floorpeak, rrm } as const;
 
@@ -360,7 +356,7 @@ export default function ReportPage() {
         if (name) body[spec.field] = name;
       }
       const started = await startReportGeneration(body);
-      if (started.conflict) setConflict(started.message ?? "別のレポート生成が実行中です。");
+      if (started.conflict) setConflict(started.message ?? t("report.conflictDefault"));
       if (started.job_id) {
         setJobId(started.job_id);
         setPollStopped(false);
@@ -391,47 +387,37 @@ export default function ReportPage() {
       <header className="flex items-center justify-between mb-8">
         <div className="flex items-center gap-2">
           <FileText className="w-5 h-5" style={{ color: "var(--cyan)" }} />
-          <h1 className="font-display font-bold text-2xl" style={{ color: "var(--text-primary)" }}>
+          <h1 className="m3-page-title">
             Report
           </h1>
         </div>
         <div className="flex items-center gap-2 flex-nowrap">
           <p className="text-xs mr-2 whitespace-nowrap" style={{ color: "var(--text-muted)" }}>
-            保存済みの分析結果を選んで 1 つの PPTX にまとめます（再分析はしません）
+            {t("report.subtitle")}
           </p>
-          <button
-            onClick={reloadJob}
-            disabled={!jobId}
-            className="flex items-center gap-2 px-3 py-2 border rounded-lg text-sm transition-all disabled:opacity-40 whitespace-nowrap"
-            style={btnStyle}
-          >
-            <RefreshCw className={`w-4 h-4 ${jobLoading ? "animate-spin" : ""}`} />
-            状態を再取得
-          </button>
-          <MaskToggle />
-          <ThemeToggle />
+          <m3e-button variant="outlined" onClick={reloadJob} disabled={flag(!jobId)}>
+            <span slot="icon" className="inline-flex"><RefreshCw className={`w-4 h-4 ${jobLoading ? "animate-spin" : ""}`} /></span>
+            {t("common.reload")}
+          </m3e-button>
         </div>
       </header>
-
-      <TabNav />
-
       {masked && (
         <div
           className="border rounded-lg p-4 mb-6 flex gap-3"
           style={{ borderColor: "var(--yellow)", backgroundColor: "rgba(255,215,0,0.08)" }}
         >
           <AlertTriangle className="w-5 h-5 shrink-0" style={{ color: "var(--yellow)" }} />
-          <p className="text-sm" style={{ color: "var(--text-primary)" }}>{MASK_NOTICE}</p>
+          <p className="text-sm" style={{ color: "var(--text-primary)" }}>{t(MASK_NOTICE_KEY)}</p>
         </div>
       )}
 
       <section className="mb-6">
         <div className="flex items-center gap-2 mb-3">
           <h2 className="text-sm font-display font-semibold tracking-wider" style={{ color: "var(--cyan)" }}>
-            レポートに含める分析結果
+            {t("report.include")}
           </h2>
           <span className="text-xs" style={{ color: "var(--text-muted)" }}>
-            章は Hang AP → Floor Peak → RRM の順に並びます（選んだ順序では変わりません）
+            {t("report.orderNote")}
           </span>
         </div>
 
@@ -456,17 +442,17 @@ export default function ReportPage() {
           <button
             onClick={handleRun}
             disabled={!canRun}
-            title={masked ? MASK_NOTICE : chosen.length === 0 ? "少なくとも 1 つ選んでください" : undefined}
+            title={masked ? t(MASK_NOTICE_KEY) : chosen.length === 0 ? t("report.selectAtLeastOne") : undefined}
             className="flex items-center gap-2 px-4 py-2 border rounded-lg text-sm transition-all disabled:opacity-40"
             style={btnStyle}
           >
             <Play className="w-4 h-4" />
-            {running ? "作成中..." : "レポートを作成"}
+            {running ? t("report.creating") : t("report.create")}
           </button>
           <span className="text-xs" style={{ color: "var(--text-muted)" }}>
             {chosen.length === 0
-              ? "1 つも選ばれていません（少なくとも 1 つ選んでください）"
-              : `選択中: ${chosen.map((s) => SECTIONS.find((x) => x.section === s)?.label).join(" → ")}`}
+              ? t("report.noneSelected")
+              : t("report.selected", { list: chosen.map((s) => SECTIONS.find((x) => x.section === s)?.label).join(" → ") })}
           </span>
           {jobId && (
             <button
@@ -475,7 +461,7 @@ export default function ReportPage() {
               style={{ borderColor: "var(--red)", color: "var(--red)" }}
             >
               <Trash2 className="w-3.5 h-3.5" />
-              破棄
+              {t("report.discard")}
             </button>
           )}
         </div>
@@ -488,7 +474,7 @@ export default function ReportPage() {
         >
           <AlertTriangle className="w-5 h-5 shrink-0" style={{ color: "var(--red)" }} />
           <div>
-            <p className="text-sm font-semibold" style={{ color: "var(--red)" }}>レポートを作成できませんでした</p>
+            <p className="text-sm font-semibold" style={{ color: "var(--red)" }}>{t("report.createFailed")}</p>
             <p className="text-sm mt-1" style={{ color: "var(--text-primary)" }}>{startError}</p>
           </div>
         </div>
@@ -509,21 +495,20 @@ export default function ReportPage() {
           <div className="flex items-center gap-3">
             <RefreshCw className="w-4 h-4 animate-spin" style={{ color: "var(--cyan)" }} />
             <span className="text-sm" style={{ color: "var(--text-primary)" }}>
-              {PHASE_LABELS[job.phase] ?? job.phase}
+              {PHASE_LABELS[job.phase] ? t(PHASE_LABELS[job.phase]) : job.phase}
             </span>
             <span className="text-sm font-mono" style={{ color: "var(--text-secondary)" }}>
-              経過 {elapsedSec ?? 0} 秒
+              {t("hangap.elapsed", { n: elapsedSec ?? 0 })}
             </span>
             {job.started_at && (
               <span className="text-xs" style={{ color: "var(--text-muted)" }}>
-                開始 {toLocalString(job.started_at, timezone)}
+                {t("hangap.startedAt", { time: toLocalString(job.started_at, timezone) })}
               </span>
             )}
           </div>
           {pollStopped && (
             <p className="text-xs mt-2" style={{ color: "var(--yellow)" }}>
-              自動更新を停止しました（{Math.floor(POLL_LIMIT_MS / 60000)} 分経過）。
-              「状態を再取得」で最新の状態を確認してください。
+              {t("hangap.pollStopped", { n: Math.floor(POLL_LIMIT_MS / 60000) })}
             </p>
           )}
         </section>
@@ -537,13 +522,13 @@ export default function ReportPage() {
           <AlertTriangle className="w-6 h-6 shrink-0" style={{ color: "var(--red)" }} />
           <div>
             <p className="text-base font-semibold" style={{ color: "var(--red)" }}>
-              レポートは作成されていません
+              {t("report.failedTitle")}
             </p>
             <p className="text-sm mt-2 whitespace-pre-wrap" style={{ color: "var(--text-primary)" }}>
-              {job.error ?? "原因が記録されていません。"}
+              {job.error ?? t("hangap.noErrorRecorded")}
             </p>
             <p className="text-xs mt-2" style={{ color: "var(--text-muted)" }}>
-              選んだ分析結果が削除されている場合（ローテートで消えた場合を含む）もここに来ます。
+              {t("report.failedNote")}
             </p>
           </div>
         </section>
@@ -556,8 +541,7 @@ export default function ReportPage() {
           className="border rounded-lg py-16 text-center text-sm"
           style={{ ...cardStyle, color: "var(--text-muted)" }}
         >
-          各モジュールから 1 件ずつ（不要な章は「選ばない」）選び、「レポートを作成」を押すと
-          PPTX を組み立てます。グラフはサーバ側で描き直すので、この画面の見た目とは異なります。
+          {t("report.emptyHint")}
         </div>
       )}
     </main>

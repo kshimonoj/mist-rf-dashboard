@@ -4,6 +4,7 @@ import {
   Bar, BarChart, Cell, LabelList, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
 import { FloorPeakMeta, FloorPeakRow, floorPeakModelColor } from "@/lib/api";
+import { useI18n } from "@/app/i18n";
 
 /**
  * フロア別ピーク時点の棒グラフ（案A: AP 名を左に**完全な形で**表示する）。
@@ -34,6 +35,7 @@ function ChartTooltip({ active, payload }: {
   active?: boolean;
   payload?: { payload: FloorPeakRow }[];
 }) {
+  const { t } = useI18n();
   if (!active || !payload?.length) return null;
   const row = payload[0].payload;
   return (
@@ -43,9 +45,9 @@ function ChartTooltip({ active, payload }: {
     >
       <p className="font-mono" style={{ color: "var(--text-primary)" }}>{row.ap_name}</p>
       <p style={{ color: "var(--text-secondary)" }}>
-        {row.model || "(モデル不明)"} / {row.status || "-"}
+        {row.model || t("floorpeakChart.modelUnknown")} / {row.status || "-"}
       </p>
-      <p style={{ color: "var(--cyan)" }}>接続端末数 {row.num_clients}（フロア内 {row.rank_in_floor} 位）</p>
+      <p style={{ color: "var(--cyan)" }}>{t("floorpeakChart.clients", { n: row.num_clients, rank: row.rank_in_floor })}</p>
       <p className="font-mono text-[10px]" style={{ color: "var(--text-muted)" }}>{row.mac}</p>
     </div>
   );
@@ -58,6 +60,7 @@ export default function FloorPeakChart({
   rows: FloorPeakRow[];
   meta: FloorPeakMeta;
 }) {
+  const { t } = useI18n();
   if (rows.length === 0) {
     return (
       <div
@@ -68,7 +71,7 @@ export default function FloorPeakChart({
           color: "var(--text-muted)",
         }}
       >
-        このフロアに AP がありません
+        {t("floorpeakChart.noAps")}
       </div>
     );
   }
@@ -85,14 +88,14 @@ export default function FloorPeakChart({
     >
       {/* 凡例（このグラフに出ているモデルだけ） */}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mb-3">
-        <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>モデル:</span>
+        <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>{t("floorpeakChart.model")}</span>
         {models.map((model) => (
           <span key={model} className="flex items-center gap-1.5 text-xs">
             <span
               className="inline-block w-3 h-3 rounded-sm"
               style={{ backgroundColor: floorPeakModelColor(model, meta) }}
             />
-            <span style={{ color: "var(--text-secondary)" }}>{model || "(不明)"}</span>
+            <span style={{ color: "var(--text-secondary)" }}>{model || t("floorpeakChart.unknown")}</span>
           </span>
         ))}
       </div>

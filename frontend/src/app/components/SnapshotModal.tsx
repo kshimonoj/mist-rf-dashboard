@@ -10,6 +10,7 @@ import {
 } from "@/lib/api";
 import { toLocalString } from "@/lib/time";
 import { useTimezone } from "@/app/providers";
+import { useI18n } from "@/app/i18n";
 import DownloadLink from "@/app/components/DownloadLink";
 
 function formatSize(bytes: number | null) {
@@ -27,6 +28,7 @@ function SlotCard({
   saving: boolean;
   timezone: string;
 }) {
+  const { t } = useI18n();
   const hasData = !!meta.saved_at;
   return (
     <div className="border rounded-lg p-4 space-y-3"
@@ -38,7 +40,7 @@ function SlotCard({
         {hasData && (
           <span className="text-xs font-mono px-2 py-0.5 rounded border"
             style={{ borderColor: "var(--green)", color: "var(--green)", backgroundColor: "rgba(0,255,128,0.08)" }}>
-            有効
+            {t("history.slotValid")}
           </span>
         )}
       </div>
@@ -46,11 +48,11 @@ function SlotCard({
       {hasData ? (
         <div className="text-xs font-mono space-y-1">
           <p style={{ color: "var(--text-primary)" }}>
-            保存: {toLocalString(meta.saved_at!, timezone)}
+            {t("history.savedAt", { time: toLocalString(meta.saved_at!, timezone) })}
           </p>
           {meta.from_dt && meta.to_dt && (
             <p style={{ color: "var(--text-muted)" }}>
-              期間: {toLocalString(meta.from_dt, timezone).slice(0, 16)}
+              {t("history.period")}{toLocalString(meta.from_dt, timezone).slice(0, 16)}
               {" "}〜{" "}
               {toLocalString(meta.to_dt, timezone).slice(0, 16)}
             </p>
@@ -69,7 +71,7 @@ function SlotCard({
             className="flex items-center gap-1.5 px-2.5 py-1.5 rounded border text-xs font-mono transition-all"
             style={{ borderColor: "var(--cyan)", color: "var(--cyan)", backgroundColor: "rgba(0,212,255,0.08)" }}>
             <Eye className="w-3.5 h-3.5" />
-            閲覧
+            {t("history.view")}
           </button>
         )}
         {hasData && (
@@ -85,7 +87,7 @@ function SlotCard({
           className="flex items-center gap-1.5 px-2.5 py-1.5 rounded border text-xs font-mono transition-all disabled:opacity-40"
           style={{ borderColor: "var(--purple)", color: "var(--purple)", backgroundColor: "rgba(124,58,237,0.08)" }}>
           <RefreshCw className={`w-3.5 h-3.5 ${saving ? "animate-spin" : ""}`} />
-          {hasData ? "上書き" : "保存"}
+          {hasData ? t("snapshot.overwrite") : t("snapshot.save")}
         </button>
       </div>
     </div>
@@ -124,6 +126,7 @@ export default function SnapshotButton({ asMenuItem }: SnapshotButtonProps = {})
 function SnapshotModal({ onClose }: { onClose: () => void }) {
   const router = useRouter();
   const { timezone } = useTimezone();
+  const { t } = useI18n();
   const { data: metas, mutate } = useSWR("snapshot-dbs", fetchSnapshotDbs);
   const [savingSlot, setSavingSlot] = useState<number | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -140,9 +143,9 @@ function SnapshotModal({ onClose }: { onClose: () => void }) {
     try {
       await createSnapshotDb(slot);
       await mutate();
-      showToast("スナップショットを保存しました", true);
+      showToast(t("snapshot.saved"), true);
     } catch (e) {
-      showToast(e instanceof Error ? e.message : "保存に失敗しました", false);
+      showToast(e instanceof Error ? e.message : t("save.failed"), false);
     } finally {
       setSavingSlot(null);
     }
@@ -155,9 +158,9 @@ function SnapshotModal({ onClose }: { onClose: () => void }) {
     try {
       await uploadSnapshotDb(file);
       await mutate();
-      showToast("アップロードしました", true);
+      showToast(t("snapshot.uploaded"), true);
     } catch (e) {
-      showToast(e instanceof Error ? e.message : "アップロードに失敗しました", false);
+      showToast(e instanceof Error ? e.message : t("snapshot.uploadFailed"), false);
     } finally {
       setUploading(false);
       if (fileRef.current) fileRef.current.value = "";
@@ -184,7 +187,7 @@ function SnapshotModal({ onClose }: { onClose: () => void }) {
 
         <div className="p-5 space-y-4 overflow-y-auto">
           <p className="text-xs font-mono" style={{ color: "var(--text-muted)" }}>
-            72時間分のメトリクスを最大2スロットに保存できます
+            {t("snapshot.desc")}
           </p>
 
           {/* Slot cards */}
@@ -210,7 +213,7 @@ function SnapshotModal({ onClose }: { onClose: () => void }) {
               style={{ borderColor: "var(--border-cyan)", color: "var(--cyan)", backgroundColor: "rgba(0,212,255,0.08)" }}
             >
               <Camera className={`w-4 h-4 ${savingSlot === 0 ? "animate-pulse" : ""}`} />
-              {savingSlot === 0 ? "保存中..." : "新規スナップショット保存"}
+              {savingSlot === 0 ? t("snapshot.saving") : t("snapshot.saveNew")}
             </button>
 
             <button
@@ -220,7 +223,7 @@ function SnapshotModal({ onClose }: { onClose: () => void }) {
               style={{ borderColor: "var(--chart-grid)", color: "var(--text-secondary)" }}
             >
               <Upload className="w-4 h-4" />
-              {uploading ? "アップロード中..." : "DBファイルをアップロード"}
+              {uploading ? t("snapshot.uploading") : t("snapshot.upload")}
             </button>
             <input
               ref={fileRef}

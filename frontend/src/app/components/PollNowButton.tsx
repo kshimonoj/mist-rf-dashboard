@@ -3,6 +3,7 @@
 import { Zap } from "lucide-react";
 import { useState } from "react";
 import { pollNow } from "@/lib/api";
+import { useI18n } from "@/app/i18n";
 
 interface Props {
   onSuccess?: () => void;
@@ -11,6 +12,7 @@ interface Props {
 }
 
 export default function PollNowButton({ onSuccess, asMenuItem }: Props) {
+  const { t } = useI18n();
   const [polling, setPolling] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -19,10 +21,10 @@ export default function PollNowButton({ onSuccess, asMenuItem }: Props) {
     try {
       await pollNow();
       onSuccess?.();
-      setToast("ポーリング完了");
+      setToast(t("poll.done"));
       setTimeout(() => setToast(null), 3000);
     } catch {
-      setToast("ポーリング失敗");
+      setToast(t("poll.failed"));
       setTimeout(() => setToast(null), 3000);
     } finally {
       setPolling(false);

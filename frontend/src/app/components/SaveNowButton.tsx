@@ -4,6 +4,7 @@ import { Save } from "lucide-react";
 import { useState } from "react";
 import { createSnapshot, saveFloorMapLog, FloorMapSaveRow } from "@/lib/api";
 import { useMask } from "@/app/providers";
+import { useI18n } from "@/app/i18n";
 
 interface SaveNowButtonProps {
   getFloorMapRows?: () => FloorMapSaveRow[] | null;
@@ -14,6 +15,7 @@ interface SaveNowButtonProps {
 export default function SaveNowButton({ getFloorMapRows, asMenuItem }: SaveNowButtonProps = {}) {
   // マスク表示中の Floor Map 行は仮名なので、そのまま保存するとログに仮名が混ざる
   const { masked } = useMask();
+  const { t } = useI18n();
   const [loading, setLoading] = useState(false);
   const [toast, setToast] = useState<{ msg: string; ok: boolean } | null>(null);
 
@@ -37,12 +39,12 @@ export default function SaveNowButton({ getFloorMapRows, asMenuItem }: SaveNowBu
 
       setToast({
         msg: masked
-          ? `保存完了: ${snap.ap_count} APs（マスク表示中のため Floor Map ログは保存しません）`
-          : `保存完了: ${snap.ap_count} APs`,
+          ? t("save.doneMasked", { n: snap.ap_count })
+          : t("save.done", { n: snap.ap_count }),
         ok: true,
       });
     } catch {
-      setToast({ msg: "保存に失敗しました", ok: false });
+      setToast({ msg: t("save.failed"), ok: false });
     } finally {
       setLoading(false);
       setTimeout(() => setToast(null), 4000);

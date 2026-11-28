@@ -12,6 +12,7 @@ import {
   type CredentialItem,
 } from "@/lib/api";
 import { useMask } from "@/app/providers";
+import { useI18n } from "@/app/i18n";
 
 const MIST_REGIONS = [
   { label: "Global 01", url: "https://api.mist.com/api/v1" },
@@ -58,6 +59,7 @@ const EMPTY_FORM: FormState = {
 
 export default function EnvironmentsSection() {
   const { masked } = useMask();
+  const { t } = useI18n();
   const { data, mutate } = useSWR("credentials", fetchCredentials);
   const items = data?.items ?? [];
   const active = items.find((c) => c.is_active);
@@ -99,14 +101,14 @@ export default function EnvironmentsSection() {
     if (!form) return;
     const baseUrl = form.region === "custom" ? form.customUrl.trim() : form.region;
     if (!form.name.trim() || !form.orgId.trim() || !baseUrl) {
-      showToast("Name / Org ID / Base URL は必須です", false);
+      showToast(t("env.requiredFields"), false);
       return;
     }
     setSaving(true);
     try {
       if (form.id === null) {
         if (!form.token.trim()) {
-          showToast("API Token は必須です", false);
+          showToast(t("env.tokenRequired"), false);
           return;
         }
         await createCredential(
@@ -118,7 +120,7 @@ export default function EnvironmentsSection() {
           },
           settingsKey || undefined
         );
-        showToast("環境を追加しました", true);
+        showToast(t("env.added"), true);
       } else {
         await updateCredential(
           form.id,
@@ -130,25 +132,25 @@ export default function EnvironmentsSection() {
           },
           settingsKey || undefined
         );
-        showToast("環境を更新しました", true);
+        showToast(t("env.updated"), true);
       }
       await mutate();
       setForm(null);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "保存に失敗しました", false);
+      showToast(err instanceof Error ? err.message : t("save.failed"), false);
     } finally {
       setSaving(false);
     }
   };
 
   const handleDelete = async (c: CredentialItem) => {
-    if (!window.confirm(`環境「${c.name}」を削除します。よろしいですか？`)) return;
+    if (!window.confirm(t("env.confirmDelete", { name: c.name }))) return;
     try {
       await deleteCredential(c.id, settingsKey || undefined);
       await mutate();
-      showToast(`環境「${c.name}」を削除しました`, true);
+      showToast(t("env.deleted", { name: c.name }), true);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "削除に失敗しました", false);
+      showToast(err instanceof Error ? err.message : t("env.deleteFailed"), false);
     }
   };
 
@@ -167,7 +169,7 @@ export default function EnvironmentsSection() {
         { clear_logs: clearLogs, clear_snapshots: clearSnapshots },
         settingsKey || undefined
       );
-      showToast(`環境を${result.activated}に切り替えました`, true);
+      showToast(t("env.switched", { name: String(result.activated) }), true);
       setActivateTarget(null);
       await mutate();
       // 新環境でポーリングが再開されるためホーム画面へ（フルリロードでキャッシュも破棄）
@@ -175,7 +177,7 @@ export default function EnvironmentsSection() {
         window.location.href = "/";
       }, 1200);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "切り替えに失敗しました", false);
+      showToast(err instanceof Error ? err.message : t("env.switchFailed"), false);
       setActivating(false);
     }
   };
@@ -228,7 +230,7 @@ export default function EnvironmentsSection() {
             ) : items.length === 0 ? (
               <tr>
                 <td colSpan={6} className="px-3 py-3 text-center" style={{ color: "var(--text-muted)" }}>
-                  環境が登録されていません
+                  {t("env.none")}
                 </td>
               </tr>
             ) : (
@@ -254,14 +256,14 @@ export default function EnvironmentsSection() {
                       className="px-2 py-1 rounded border mr-1.5 transition-all disabled:opacity-30 disabled:cursor-not-allowed"
                       style={{ borderColor: "var(--border-cyan)", color: "var(--cyan)" }}
                     >
-                      アクティベート
+                      {t("env.activate")}
                     </button>
                     <button
                       onClick={() => openEdit(c)}
                       disabled={masked}
                       className="p-1 rounded border mr-1.5 transition-all align-middle disabled:opacity-30 disabled:cursor-not-allowed"
                       style={{ borderColor: "var(--chart-grid)", color: "var(--text-secondary)" }}
-                      title={masked ? "マスク表示中は編集できません" : "編集"}
+                      title={masked ? t("env.editBlocked") : t("env.edit")}
                     >
                       <Pencil className="w-3.5 h-3.5" />
                     </button>
@@ -270,7 +272,7 @@ export default function EnvironmentsSection() {
                       disabled={c.is_active}
                       className="p-1 rounded border transition-all align-middle disabled:opacity-30 disabled:cursor-not-allowed"
                       style={{ borderColor: "var(--chart-grid)", color: "var(--red)" }}
-                      title="削除"
+                      title={t("env.delete")}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -292,7 +294,7 @@ export default function EnvironmentsSection() {
             type="password"
             value={settingsKey}
             onChange={(e) => setSettingsKey(e.target.value)}
-            placeholder="サーバー設定の SETTINGS_SECRET 値"
+            placeholder={t("env.secretPlaceholder")}
             className="w-full px-3 py-2 rounded border bg-transparent text-sm font-mono"
             style={inputStyle}
           />
@@ -307,13 +309,13 @@ export default function EnvironmentsSection() {
           style={{ borderColor: "var(--border-cyan)", color: "var(--cyan)" }}
         >
           <Plus className="w-3.5 h-3.5" />
-          新規追加
+          {t("env.addNew")}
         </button>
       ) : (
         <div className="rounded-lg p-3 space-y-3 border" style={{ borderColor: "var(--border-cyan)" }}>
           <div className="flex items-center justify-between">
             <span className="text-xs font-mono" style={{ color: "var(--cyan)" }}>
-              {form.id === null ? "新規環境の追加" : `環境の編集: ${form.name}`}
+              {form.id === null ? t("env.formNew") : t("env.formEdit", { name: form.name })}
             </span>
             <button onClick={() => setForm(null)} style={{ color: "var(--text-muted)" }}>
               <X className="w-4 h-4" />
@@ -342,7 +344,7 @@ export default function EnvironmentsSection() {
               type="password"
               value={form.token}
               onChange={(e) => setForm({ ...form, token: e.target.value })}
-              placeholder={form.id === null ? "Mist API Token" : "変更しない場合は空欄"}
+              placeholder={form.id === null ? "Mist API Token" : t("env.tokenKeep")}
               className="w-full px-3 py-2 rounded border bg-transparent text-sm font-mono"
               style={inputStyle}
             />
@@ -378,7 +380,7 @@ export default function EnvironmentsSection() {
                 </option>
               ))}
               <option value="custom" style={{ backgroundColor: "var(--bg-card)" }}>
-                カスタム
+                {t("env.custom")}
               </option>
             </select>
             {form.region === "custom" ? (
@@ -403,7 +405,7 @@ export default function EnvironmentsSection() {
               className="px-3 py-1.5 rounded-lg border text-xs font-mono"
               style={{ borderColor: "var(--chart-grid)", color: "var(--text-muted)" }}
             >
-              キャンセル
+              {t("common.cancel")}
             </button>
             <button
               onClick={handleSave}
@@ -415,7 +417,7 @@ export default function EnvironmentsSection() {
                 color: "var(--cyan)",
               }}
             >
-              {saving ? "Saving..." : form.id === null ? "追加" : "更新"}
+              {saving ? "Saving..." : form.id === null ? t("env.add") : t("env.update")}
             </button>
           </div>
         </div>
@@ -446,12 +448,12 @@ export default function EnvironmentsSection() {
             style={{ backgroundColor: "var(--bg-card)", borderColor: "var(--border-cyan)" }}
           >
             <h3 className="text-sm font-mono font-semibold" style={{ color: "var(--cyan)" }}>
-              環境を「{activateTarget.name}」に切り替えます。
+              {t("env.switchTitle", { name: activateTarget.name })}
             </h3>
 
             <div className="text-xs font-mono space-y-1" style={{ color: "var(--text-secondary)" }}>
-              <p>以下のデータは削除されます:</p>
-              <p className="pl-3">• チャネル利用率・クライアント・Radio設定・Insights などの蓄積データ</p>
+              <p>{t("env.willDelete")}</p>
+              <p className="pl-3">{t("env.willDeleteItems")}</p>
             </div>
 
             <div className="space-y-2">
@@ -463,8 +465,8 @@ export default function EnvironmentsSection() {
                   disabled={activating}
                   className="w-3.5 h-3.5 accent-cyan-400"
                 />
-                CSVログも削除する
-                <span style={{ color: "var(--text-muted)" }}>(data/logs/ 内の全ファイル)</span>
+                {t("env.clearLogs")}
+                <span style={{ color: "var(--text-muted)" }}>{t("env.clearLogsHint")}</span>
               </label>
               <label className="flex items-center gap-2 text-xs font-mono cursor-pointer" style={{ color: "var(--text-primary)" }}>
                 <input
@@ -474,13 +476,13 @@ export default function EnvironmentsSection() {
                   disabled={activating}
                   className="w-3.5 h-3.5 accent-cyan-400"
                 />
-                スナップショットも削除する
-                <span style={{ color: "var(--text-muted)" }}>(data/snapshots/ 内の全ファイル)</span>
+                {t("env.clearSnapshots")}
+                <span style={{ color: "var(--text-muted)" }}>{t("env.clearSnapshotsHint")}</span>
               </label>
             </div>
 
             <p className="text-xs font-mono" style={{ color: "var(--green)" }}>
-              タグ情報は引き継ぎます。
+              {t("env.tagsKept")}
             </p>
 
             <div className="flex justify-end gap-2">
@@ -490,7 +492,7 @@ export default function EnvironmentsSection() {
                 className="px-3 py-1.5 rounded-lg border text-xs font-mono disabled:opacity-40"
                 style={{ borderColor: "var(--chart-grid)", color: "var(--text-muted)" }}
               >
-                キャンセル
+                {t("common.cancel")}
               </button>
               <button
                 onClick={handleActivate}
@@ -503,7 +505,7 @@ export default function EnvironmentsSection() {
                 }}
               >
                 {activating && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                {activating ? "切り替え中..." : "切り替える"}
+                {activating ? t("env.switching") : t("env.switch")}
               </button>
             </div>
           </div>

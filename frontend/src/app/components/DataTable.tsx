@@ -17,6 +17,7 @@
 
 import { ChevronDown, ChevronUp, ChevronsUpDown, Filter as FilterIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useI18n } from "@/app/i18n";
 import {
   applyColumnFilters, isFilterActive, sortByColumn,
   ColumnKind, FilterValue, SortDir,
@@ -57,6 +58,7 @@ function FilterButton<T>({
   onChange: (next: FilterValue | undefined) => void;
   enumOptions: string[];
 }) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const active = isFilterActive(value);
@@ -111,7 +113,7 @@ function FilterButton<T>({
               type="text"
               value={textValue}
               onChange={(e) => onChange(e.target.value ? { kind: "text", value: e.target.value } : undefined)}
-              placeholder={`${column.label} を含む`}
+              placeholder={t("dataTable.contains", { label: column.label })}
               className="w-full px-2 py-1 rounded border text-xs"
               style={inputStyle}
             />
@@ -127,7 +129,7 @@ function FilterButton<T>({
                   const max = numberValue.max ?? null;
                   onChange(min === null && max === null ? undefined : { kind: "number", min, max });
                 }}
-                placeholder="下限"
+                placeholder={t("hangapTable.min")}
                 className="w-full px-2 py-1 rounded border text-xs"
                 style={inputStyle}
               />
@@ -140,7 +142,7 @@ function FilterButton<T>({
                   const min = numberValue.min ?? null;
                   onChange(min === null && max === null ? undefined : { kind: "number", min, max });
                 }}
-                placeholder="上限"
+                placeholder={t("hangapTable.max")}
                 className="w-full px-2 py-1 rounded border text-xs"
                 style={inputStyle}
               />
@@ -160,7 +162,7 @@ function FilterButton<T>({
                     backgroundColor: boolValue === v ? "rgba(0,212,255,0.08)" : "transparent",
                   }}
                 >
-                  {v === "all" ? "すべて" : v === "true" ? "true" : "false"}
+                  {v === "all" ? t("common.all") : v === "true" ? "true" : "false"}
                 </button>
               ))}
             </div>
@@ -169,7 +171,7 @@ function FilterButton<T>({
           {column.kind === "enum" && (
             <div className="flex flex-col gap-1 max-h-48 overflow-y-auto">
               {enumOptions.length === 0 && (
-                <span style={{ color: "var(--text-muted)" }}>値がありません</span>
+                <span style={{ color: "var(--text-muted)" }}>{t("dataTable.noValues")}</span>
               )}
               {enumOptions.map((opt) => {
                 const checked = !excluded.has(opt);
@@ -198,7 +200,7 @@ function FilterButton<T>({
               className="mt-2 text-[11px] underline"
               style={{ color: "var(--text-muted)" }}
             >
-              条件をクリア
+              {t("dataTable.clearCondition")}
             </button>
           )}
         </div>
@@ -212,7 +214,7 @@ function FilterButton<T>({
 // ---------------------------------------------------------------------------
 
 export default function DataTable<T>({
-  columns, rows, rowKey, rowStyle, maxRows = 500, emptyMessage = "表示する行がありません",
+  columns, rows, rowKey, rowStyle, maxRows = 500, emptyMessage,
   initialSort,
 }: {
   columns: DataTableColumn<T>[];
@@ -223,6 +225,7 @@ export default function DataTable<T>({
   emptyMessage?: string;
   initialSort?: { key: string; dir: SortDir };
 }) {
+  const { t } = useI18n();
   const [sort, setSort] = useState<{ key: string; dir: SortDir } | null>(initialSort ?? null);
   const [filters, setFilters] = useState<Record<string, FilterValue>>({});
 
@@ -279,7 +282,7 @@ export default function DataTable<T>({
     <div>
       {filterableColumns.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 mb-2">
-          <span className="text-[11px] mr-1" style={{ color: "var(--text-muted)" }}>フィルタ:</span>
+          <span className="text-[11px] mr-1" style={{ color: "var(--text-muted)" }}>{t("dataTable.filters")}</span>
           {filterableColumns.map((col) => (
             <FilterButton
               key={col.key}
@@ -295,7 +298,7 @@ export default function DataTable<T>({
               className="text-[11px] underline ml-1"
               style={{ color: "var(--text-muted)" }}
             >
-              すべてクリア
+              {t("dataTable.clearAll")}
             </button>
           )}
         </div>
@@ -344,7 +347,7 @@ export default function DataTable<T>({
             {shown.length === 0 && (
               <tr>
                 <td colSpan={columns.length} className="py-8 text-center" style={{ color: "var(--text-muted)" }}>
-                  {emptyMessage}
+                  {emptyMessage ?? t("dataTable.empty")}
                 </td>
               </tr>
             )}
@@ -354,7 +357,7 @@ export default function DataTable<T>({
 
       {sorted.length > shown.length && (
         <p className="text-xs mt-2" style={{ color: "var(--yellow)" }}>
-          {sorted.length} 件のうち先頭 {shown.length} 件だけを表示しています。全件は csv / xlsx をダウンロードしてください。
+          {t("dataTable.truncated", { total: sorted.length, n: shown.length })}
         </p>
       )}
     </div>

@@ -1,5 +1,3 @@
-@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Syne:wght@400;600;700;800&display=swap');
-
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -10,8 +8,9 @@
   --bg-card: #0d1220;
   --bg-hover: #111827;
   --text-primary: #e2e8f0;
-  --text-muted: #64748b;
-  --text-secondary: #94a3b8;
+  /* M3E 化でコントラストを上げた（#64748b は #0a0e1a 上で約 4.0:1 → 約 5.9:1） */
+  --text-muted: #8494a8;
+  --text-secondary: #a3b1c2;
   --border-cyan: rgba(0, 212, 255, 0.2);
   --border-cyan-hover: rgba(0, 212, 255, 0.6);
   --grid-line: rgba(0, 212, 255, 0.03);
@@ -47,8 +46,10 @@
 body {
   background-color: var(--bg-primary);
   color: var(--text-primary);
-  font-family: 'JetBrains Mono', monospace;
-  transition: background-color 0.2s, color 0.2s;
+  /* 外部 CDN のフォントは使わない（オフライン環境）。端末にあるフォントだけで組む */
+  font-family: var(--app-font-sans);
+  transition: background-color var(--md-sys-motion-duration-short4) var(--md-sys-motion-easing-standard),
+    color var(--md-sys-motion-duration-short4) var(--md-sys-motion-easing-standard);
 }
 
 .grid-bg {
@@ -80,4 +81,311 @@ body {
 
 .glow-cyan {
   animation: glow 3s ease-in-out infinite;
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+   M3E（Material 3 Expressive）トークン — 部分採用
+   左ナビ・ボタン・アイコンボタン・スイッチ・サーフェスに効かせる。
+   テーブル / recharts の色 / datetime 入力 / Dropdown はこれまでの変数のまま。
+   @m3e/web のコンポーネントは --md-sys-* を読むので、ライト/ダーク両方をここで定義する。
+   ════════════════════════════════════════════════════════════════════════════ */
+:root {
+  --app-font-sans: "Roboto", "Noto Sans JP", "Hiragino Sans", "Hiragino Kaku Gothic ProN",
+    system-ui, -apple-system, "Segoe UI", "Yu Gothic UI", Meiryo, sans-serif;
+  --app-font-mono: ui-monospace, "JetBrains Mono", SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* 角丸（M3 shape scale） */
+  --md-sys-shape-corner-extra-small: 4px;
+  --md-sys-shape-corner-small: 8px;
+  --md-sys-shape-corner-medium: 12px;
+  --md-sys-shape-corner-large: 16px;
+  --md-sys-shape-corner-extra-large: 28px;
+  --md-sys-shape-corner-full: 9999px;
+
+  /* モーション（M3 standard） */
+  --md-sys-motion-easing-standard: cubic-bezier(0.2, 0, 0, 1);
+  --md-sys-motion-easing-emphasized-decelerate: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --md-sys-motion-duration-short2: 100ms;
+  --md-sys-motion-duration-short4: 200ms;
+  --md-sys-motion-duration-medium2: 300ms;
+  --md-sys-motion-duration-medium4: 400ms;
+
+  /* elevation（影） */
+  --app-elevation-1: 0 1px 2px rgba(0, 0, 0, 0.30), 0 1px 3px 1px rgba(0, 0, 0, 0.15);
+  --app-elevation-2: 0 1px 2px rgba(0, 0, 0, 0.30), 0 2px 6px 2px rgba(0, 0, 0, 0.15);
+  --app-elevation-3: 0 4px 8px 3px rgba(0, 0, 0, 0.15), 0 1px 3px rgba(0, 0, 0, 0.30);
+
+  /* ── カラー（ダーク・既定）。主色は従来のシアン系 ── */
+  --md-sys-color-primary: #5ad5f5;
+  --md-sys-color-on-primary: #00343f;
+  --md-sys-color-primary-container: #004e5c;
+  --md-sys-color-on-primary-container: #a8edff;
+  --md-sys-color-secondary: #8fd4ea;
+  --md-sys-color-on-secondary: #06343f;
+  --md-sys-color-secondary-container: #12404d;
+  --md-sys-color-on-secondary-container: #b9ecfa;
+  --md-sys-color-tertiary: #c3b5ff;
+  --md-sys-color-on-tertiary: #2a1a6b;
+  --md-sys-color-tertiary-container: #413284;
+  --md-sys-color-on-tertiary-container: #e5deff;
+  --md-sys-color-error: #ffb4ab;
+  --md-sys-color-on-error: #690005;
+  --md-sys-color-error-container: #93000a;
+  --md-sys-color-on-error-container: #ffdad6;
+  --md-sys-color-background: #0a0e1a;
+  --md-sys-color-on-background: #e2e8f0;
+  --md-sys-color-surface: #0a0e1a;
+  --md-sys-color-surface-dim: #0a0e1a;
+  --md-sys-color-surface-bright: #252d3d;
+  --md-sys-color-surface-container-lowest: #060912;
+  --md-sys-color-surface-container-low: #0d1220;
+  --md-sys-color-surface-container: #111827;
+  --md-sys-color-surface-container-high: #182133;
+  --md-sys-color-surface-container-highest: #1f2a3d;
+  --md-sys-color-surface-variant: #1f2a3d;
+  --md-sys-color-on-surface: #e2e8f0;
+  --md-sys-color-on-surface-variant: #b4c0cf;
+  --md-sys-color-outline: #7d8a9c;
+  --md-sys-color-outline-variant: #2c3648;
+  --md-sys-color-inverse-surface: #e2e8f0;
+  --md-sys-color-inverse-on-surface: #1e293b;
+  --md-sys-color-inverse-primary: #00687a;
+  --md-sys-color-shadow: #000000;
+  --md-sys-color-scrim: #000000;
+  color-scheme: dark;
+}
+
+[data-theme="light"] {
+  --app-elevation-1: 0 1px 2px rgba(15, 23, 42, 0.18), 0 1px 3px 1px rgba(15, 23, 42, 0.08);
+  --app-elevation-2: 0 1px 2px rgba(15, 23, 42, 0.18), 0 2px 6px 2px rgba(15, 23, 42, 0.08);
+  --app-elevation-3: 0 4px 8px 3px rgba(15, 23, 42, 0.10), 0 1px 3px rgba(15, 23, 42, 0.18);
+
+  --md-sys-color-primary: #00677d;
+  --md-sys-color-on-primary: #ffffff;
+  --md-sys-color-primary-container: #b3ebff;
+  --md-sys-color-on-primary-container: #001f27;
+  --md-sys-color-secondary: #0369a1;
+  --md-sys-color-on-secondary: #ffffff;
+  --md-sys-color-secondary-container: #cdeefb;
+  --md-sys-color-on-secondary-container: #0b3a4a;
+  --md-sys-color-tertiary: #5b4bb5;
+  --md-sys-color-on-tertiary: #ffffff;
+  --md-sys-color-tertiary-container: #e5deff;
+  --md-sys-color-on-tertiary-container: #170065;
+  --md-sys-color-error: #ba1a1a;
+  --md-sys-color-on-error: #ffffff;
+  --md-sys-color-error-container: #ffdad6;
+  --md-sys-color-on-error-container: #410002;
+  --md-sys-color-background: #f1f5f9;
+  --md-sys-color-on-background: #0f172a;
+  --md-sys-color-surface: #f1f5f9;
+  --md-sys-color-surface-dim: #dbe2ea;
+  --md-sys-color-surface-bright: #ffffff;
+  --md-sys-color-surface-container-lowest: #ffffff;
+  --md-sys-color-surface-container-low: #f8fafc;
+  --md-sys-color-surface-container: #eef2f7;
+  --md-sys-color-surface-container-high: #e8eef5;
+  --md-sys-color-surface-container-highest: #e2e8f0;
+  --md-sys-color-surface-variant: #e2e8f0;
+  --md-sys-color-on-surface: #0f172a;
+  --md-sys-color-on-surface-variant: #3f4b5c;
+  --md-sys-color-outline: #64748b;
+  --md-sys-color-outline-variant: #cbd5e1;
+  --md-sys-color-inverse-surface: #1e293b;
+  --md-sys-color-inverse-on-surface: #f1f5f9;
+  --md-sys-color-inverse-primary: #5ad5f5;
+  color-scheme: light;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --md-sys-motion-duration-short2: 0ms;
+    --md-sys-motion-duration-short4: 0ms;
+    --md-sys-motion-duration-medium2: 0ms;
+    --md-sys-motion-duration-medium4: 0ms;
+  }
+}
+
+/* キーボード操作のフォーカスリング（M3: 3px / primary） */
+:focus-visible {
+  outline: 3px solid var(--md-sys-color-primary);
+  outline-offset: 2px;
+}
+
+/* 登録前（ハイドレーション直後〜JS 読み込みまで）の M3E 要素。中身のラベルは見せたまま、
+   レイアウトが大きく跳ねないようにだけ整える */
+m3e-icon:not(:defined) { display: inline-block; width: 24px; height: 24px; }
+m3e-nav-item:not(:defined) {
+  display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 0 16px;
+  color: var(--md-sys-color-on-surface-variant); font-size: 14px;
+}
+m3e-button:not(:defined), m3e-icon-button:not(:defined) {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 12px;
+  color: var(--md-sys-color-primary); font-size: 14px;
+}
+m3e-switch:not(:defined) { display: inline-block; width: 52px; height: 32px; }
+
+/* ── サーフェス（カード / パネル）──
+   ページ枠と共有カードに付ける。テーブルの中身・グラフの色には効かせない */
+.m3-surface {
+  background-color: var(--md-sys-color-surface-container-low);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-corner-large);
+}
+.m3-card {
+  background-color: var(--md-sys-color-surface-container-low);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-corner-large);
+  transition: box-shadow var(--md-sys-motion-duration-short4) var(--md-sys-motion-easing-standard),
+    border-color var(--md-sys-motion-duration-short4) var(--md-sys-motion-easing-standard);
+}
+.m3-card:hover { box-shadow: var(--app-elevation-2); border-color: var(--md-sys-color-outline); }
+
+/* ページ見出し（各ページの header） */
+.m3-page-title {
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface);
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+   AppShell（左ナビ＋上部バー）
+   ════════════════════════════════════════════════════════════════════════════ */
+.app-shell {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  min-height: 100vh;
+}
+.app-sidebar {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--md-sys-color-surface-container-low);
+  border-right: 1px solid var(--md-sys-color-outline-variant);
+  z-index: 40;
+  --m3e-nav-rail-expanded-width: 232px;
+  --m3e-nav-rail-compact-width: 88px;
+  --m3e-nav-rail-top-space: 4px;
+  --m3e-nav-rail-inline-padding: 12px;
+  --m3e-nav-rail-expanded-item-height: 48px;
+  --m3e-nav-item-label-text-font-size: 14px;
+  --m3e-nav-item-label-text-font-weight: 500;
+}
+.app-sidebar-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 64px;
+  padding: 8px 12px;
+}
+.is-compact .app-sidebar-head { justify-content: center; padding-inline: 0; }
+.app-brand {
+  font-weight: 700;
+  font-size: 16px;
+  letter-spacing: 0.02em;
+  color: var(--md-sys-color-primary);
+  white-space: nowrap;
+}
+.app-rail {
+  flex: 1 1 auto;
+  min-height: 0;
+  background: transparent;
+}
+.app-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px;
+  border-top: 1px solid var(--md-sys-color-outline-variant);
+}
+.is-compact .app-settings { align-items: center; padding-inline: 0; }
+.app-setting-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 0 4px 0 8px;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 14px;
+}
+.app-setting-label { flex: 1 1 auto; white-space: nowrap; }
+.app-lang-toggle {
+  display: inline-flex;
+  border: 1px solid var(--md-sys-color-outline);
+  border-radius: var(--md-sys-shape-corner-full);
+  overflow: hidden;
+}
+.app-lang-toggle button {
+  min-width: 40px;
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface);
+  transition: background-color var(--md-sys-motion-duration-short4) var(--md-sys-motion-easing-standard);
+}
+.app-lang-toggle button + button { border-left: 1px solid var(--md-sys-color-outline); }
+.app-lang-toggle button.is-selected {
+  background-color: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+}
+.app-lang-toggle button:focus-visible { outline-offset: -3px; }
+/* マスク ON のスイッチは警告色（バナーと同じオレンジ） */
+.app-mask-switch {
+  --m3e-switch-selected-track-color: #f59e0b;
+  --m3e-switch-selected-handle-color: #1f2937;
+  --m3e-switch-selected-hover-track-color: #f59e0b;
+  --m3e-switch-selected-focus-track-color: #f59e0b;
+  --m3e-switch-selected-pressed-track-color: #f59e0b;
+}
+
+.app-main { min-width: 0; display: flex; flex-direction: column; }
+.app-sticky {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+}
+.app-topbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 52px;
+  padding: 6px 16px;
+  background-color: color-mix(in srgb, var(--md-sys-color-surface) 88%, transparent);
+  backdrop-filter: blur(6px);
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+}
+.app-topbar-title { font-weight: 700; color: var(--md-sys-color-primary); white-space: nowrap; }
+.app-topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.is-spinning m3e-icon { animation: app-spin 1s linear infinite; }
+@keyframes app-spin { to { transform: rotate(360deg); } }
+.app-content { min-width: 0; flex: 1 1 auto; }
+
+/* ── 約 900px 未満: ドロワー ── */
+.app-shell.is-narrow { grid-template-columns: minmax(0, 1fr); }
+.is-narrow .app-sidebar {
+  position: fixed;
+  inset: 0 auto 0 0;
+  width: 280px;
+  max-width: 85vw;
+  transform: translateX(-100%);
+  visibility: hidden;
+  transition: transform var(--md-sys-motion-duration-medium2) var(--md-sys-motion-easing-emphasized-decelerate),
+    visibility 0s linear var(--md-sys-motion-duration-medium2);
+  box-shadow: var(--app-elevation-3);
+  z-index: 60;
+}
+.is-narrow .app-sidebar.is-open {
+  transform: none;
+  visibility: visible;
+  transition: transform var(--md-sys-motion-duration-medium2) var(--md-sys-motion-easing-emphasized-decelerate);
+}
+.app-scrim {
+  position: fixed;
+  inset: 0;
+  background: color-mix(in srgb, var(--md-sys-color-scrim) 40%, transparent);
+  z-index: 55;
 }

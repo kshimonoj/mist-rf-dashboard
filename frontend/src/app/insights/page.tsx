@@ -9,19 +9,19 @@ import {
   ConfigImpact, InsightCategory, InsightIssue, InsightsResponse, InsightSeverity,
   RecentConfigChange,
 } from "@/lib/api";
-import MaskToggle from "@/app/components/MaskToggle";
-import ThemeToggle from "@/app/components/ThemeToggle";
-import TabNav from "@/app/components/TabNav";
 import { VerdictBadge } from "@/app/components/ConfigImpactPanel";
 import { toLocalDateTimeShort, toLocalString } from "@/lib/time";
 import { useTimezone } from "@/app/providers";
+import { useI18n } from "@/app/i18n";
+import { flag } from "@/lib/m3e";
 
+/** カテゴリの表示ラベル（i18n キー） */
 const CATEGORY_LABELS: Record<InsightCategory, string> = {
-  sticky_client: "Sticky Clients",
-  band24_stuck: "2.4GHz滞留",
-  high_retry: "High Retry",
-  co_channel: "Co-channel",
-  flapping: "Flapping",
+  sticky_client: "insights.cat.sticky_client",
+  band24_stuck: "insights.cat.band24_stuck",
+  high_retry: "insights.cat.high_retry",
+  co_channel: "insights.cat.co_channel",
+  flapping: "insights.cat.flapping",
 };
 
 const CATEGORIES = Object.keys(CATEGORY_LABELS) as InsightCategory[];
@@ -79,6 +79,7 @@ function SummaryCard({
   selected: boolean;
   onClick: () => void;
 }) {
+  const { t } = useI18n();
   const items = issues.filter((i) => i.category === category);
   const criticalCount = items.filter((i) => i.severity === "critical").length;
   const color =
@@ -87,15 +88,14 @@ function SummaryCard({
   return (
     <button
       onClick={onClick}
-      className="border rounded-lg p-4 text-left transition-all cursor-pointer"
+      className="m3-card p-4 text-left cursor-pointer"
       style={{
-        borderColor: selected ? "var(--cyan)" : "var(--border-cyan)",
+        borderColor: selected ? "var(--cyan)" : undefined,
         borderWidth: selected ? 2 : 1,
-        backgroundColor: "var(--bg-card)",
       }}
     >
       <p className="text-xs mb-2" style={{ color: "var(--text-muted)" }}>
-        {CATEGORY_LABELS[category]}
+        {t(CATEGORY_LABELS[category])}
       </p>
       <p className="text-3xl font-bold" style={{ color }}>
         {items.length}
@@ -186,6 +186,7 @@ function RecommendationsSection({ data }: { data: InsightsResponse }) {
 
 function ConfigChangeImpactRow({ change }: { change: RecentConfigChange }) {
   const { timezone } = useTimezone();
+  const { t } = useI18n();
   const { data: impact, isLoading } = useSWR<ConfigImpact>(
     `config-impact-${change.id}`,
     () => fetchConfigImpact(change.id),
@@ -216,7 +217,7 @@ function ConfigChangeImpactRow({ change }: { change: RecentConfigChange }) {
       </td>
       <td className="py-2.5 px-3 whitespace-nowrap">
         {isLoading ? (
-          <span className="text-xs animate-pulse" style={{ color: "var(--cyan)" }}>分析中...</span>
+          <span className="text-xs animate-pulse" style={{ color: "var(--cyan)" }}>{t("insights.analyzingImpact")}</span>
         ) : impact ? (
           <VerdictBadge verdict={impact.verdict} />
         ) : (
@@ -228,6 +229,7 @@ function ConfigChangeImpactRow({ change }: { change: RecentConfigChange }) {
 }
 
 function ConfigChangeImpactSection() {
+  const { t } = useI18n();
   const { data: changes, isLoading } = useSWR<RecentConfigChange[]>(
     "recent-config-changes",
     () => fetchRecentConfigChanges(7),
@@ -238,7 +240,7 @@ function ConfigChangeImpactSection() {
         CONFIG CHANGE IMPACT
       </h2>
       <p className="text-xs mb-3" style={{ color: "var(--text-muted)" }}>
-        直近7日間の設定変更と Before/After 影響分析（比較区間: 変更前6h vs 後6h）
+        {t("insights.configImpactDesc")}
       </p>
       {isLoading ? (
         <div className="text-sm animate-pulse py-6" style={{ color: "var(--cyan)" }}>Loading...</div>
@@ -247,7 +249,7 @@ function ConfigChangeImpactSection() {
           className="border rounded-lg py-10 text-center text-sm"
           style={{ borderColor: "var(--border-cyan)", backgroundColor: "var(--bg-card)", color: "var(--text-muted)" }}
         >
-          直近7日間の設定変更はありません
+          {t("insights.noConfigChanges")}
         </div>
       ) : (
         <div
@@ -278,6 +280,7 @@ function ConfigChangeImpactSection() {
 
 export default function InsightsPage() {
   const { timezone } = useTimezone();
+  const { t } = useI18n();
   const { data, isLoading, mutate } = useSWR<InsightsResponse>("insights", () => fetchInsights());
   const [issueTab, setIssueTab] = useState<"active" | "history">("active");
   const { data: historyData, isLoading: historyLoading, mutate: mutateHistory } = useSWR<InsightsResponse>(
@@ -297,7 +300,7 @@ export default function InsightsPage() {
       mutate(result, { revalidate: false });
       mutateHistory();
     } catch (e) {
-      alert(`分析に失敗しました: ${e instanceof Error ? e.message : e}`);
+      alert(t("insights.analyzeFailed", { error: e instanceof Error ? e.message : String(e) }));
     } finally {
       setAnalyzing(false);
     }
@@ -329,14 +332,13 @@ export default function InsightsPage() {
     });
   }, [data, historyData, issueTab, categoryFilter, severityFilter, sortKey, sortAsc]);
 
-  const headerBtnStyle = { borderColor: "var(--border-cyan)", color: "var(--cyan)" };
 
   return (
     <main className="min-h-screen p-6">
       <header className="flex items-center justify-between mb-8">
         <div className="flex items-center gap-2">
           <Search className="w-5 h-5" style={{ color: "var(--cyan)" }} />
-          <h1 className="font-display font-bold text-2xl" style={{ color: "var(--text-primary)" }}>
+          <h1 className="m3-page-title">
             Insights
           </h1>
         </div>
@@ -347,25 +349,15 @@ export default function InsightsPage() {
               {data?.analyzed_at ? toLocalString(data.analyzed_at, timezone) : "—"}
             </p>
             <p className="text-xs whitespace-nowrap" style={{ color: "var(--text-muted)" }}>
-              分析対象: 直近1時間のデータ
+              {t("insights.analysisTarget")}
             </p>
           </div>
-          <button
-            onClick={handleAnalyze}
-            disabled={analyzing}
-            className="flex items-center gap-2 px-3 py-2 border rounded-lg text-sm transition-all disabled:opacity-60 whitespace-nowrap"
-            style={headerBtnStyle}
-          >
-            <RefreshCw className={`w-4 h-4 ${analyzing ? "animate-spin" : ""}`} />
-            {analyzing ? "Analyzing..." : "Analyze Now"}
-          </button>
-          <MaskToggle />
-          <ThemeToggle />
+          <m3e-button variant="outlined" onClick={handleAnalyze} disabled={flag(analyzing)}>
+            <span slot="icon" className="inline-flex"><RefreshCw className={`w-4 h-4 ${analyzing ? "animate-spin" : ""}`} /></span>
+            {analyzing ? t("insights.analyzing") : t("insights.analyzeNow")}
+          </m3e-button>
         </div>
       </header>
-
-      <TabNav />
-
       {isLoading && (
         <div className="flex justify-center py-20">
           <div className="text-sm animate-pulse" style={{ color: "var(--cyan)" }}>
@@ -428,18 +420,18 @@ export default function InsightsPage() {
             ))}
             {categoryFilter && (
               <span className="text-xs" style={{ color: "var(--text-secondary)" }}>
-                カテゴリ: {CATEGORY_LABELS[categoryFilter]}
+                {t("insights.categoryFilter", { category: t(CATEGORY_LABELS[categoryFilter]) })}
                 <button
                   onClick={() => setCategoryFilter(null)}
                   className="ml-2 underline"
                   style={{ color: "var(--cyan)" }}
                 >
-                  解除
+                  {t("insights.clearFilter")}
                 </button>
               </span>
             )}
             <span className="ml-auto text-xs" style={{ color: "var(--text-muted)" }}>
-              {issues.length} 件
+              {t("common.count", { n: issues.length })}
             </span>
           </div>
 
@@ -453,7 +445,7 @@ export default function InsightsPage() {
               className="border rounded-lg py-16 text-center text-sm"
               style={{ borderColor: "var(--border-cyan)", backgroundColor: "var(--bg-card)", color: "var(--text-secondary)" }}
             >
-              {issueTab === "history" ? "履歴はありません" : "問題は検出されていません ✅"}
+              {issueTab === "history" ? t("insights.noHistory") : t("insights.noIssues")}
             </div>
           ) : (
             <div
@@ -532,7 +524,7 @@ export default function InsightsPage() {
                         <SeverityBadge severity={issue.severity} />
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap" style={{ color: "var(--text-secondary)" }}>
-                        {CATEGORY_LABELS[issue.category] ?? issue.category}
+                        {CATEGORY_LABELS[issue.category] ? t(CATEGORY_LABELS[issue.category]) : issue.category}
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap">
                         <TargetLinks issue={issue} />
@@ -552,7 +544,7 @@ export default function InsightsPage() {
                             {toLocalString(issue.last_detected_at, timezone)}
                           </td>
                           <td className="py-3 px-3 whitespace-nowrap text-xs font-mono" style={{ color: "var(--text-secondary)" }}>
-                            {toLocalDateTimeShort(issue.first_detected_at, timezone)}から継続
+                            {t("insights.ongoingSince", { time: toLocalDateTimeShort(issue.first_detected_at, timezone) })}
                           </td>
                         </>
                       ) : (
@@ -562,7 +554,7 @@ export default function InsightsPage() {
                           </td>
                           <td className="py-3 px-3 whitespace-nowrap text-xs font-mono" style={{ color: "var(--text-secondary)" }}>
                             {toLocalDateTimeShort(issue.first_detected_at, timezone)} 〜{" "}
-                            {issue.resolved_at ? toLocalDateTimeShort(issue.resolved_at, timezone) : "現在"}
+                            {issue.resolved_at ? toLocalDateTimeShort(issue.resolved_at, timezone) : t("insights.now")}
                           </td>
                         </>
                       )}

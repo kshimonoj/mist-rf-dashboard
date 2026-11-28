@@ -9,18 +9,15 @@ import {
   getSnapshotDownloadUrl, getSnapshotDbDownloadUrl, getLogDownloadUrl, getLogFilteredDownloadUrl,
   getLogsZipUrl, deleteLogs, backfillApEvents,
   downloadPseudonymized, getPseudonymizedLogsUrl,
-  PSEUDONYMIZE_MAX_FILES, PSEUDONYMIZE_NOTICE,
+  PSEUDONYMIZE_MAX_FILES,
   SnapshotInfo, LogFileInfo, SiteInfo, ApInfo, SnapshotDbMeta, ClientListItem,
 } from "@/lib/api";
-import MaskToggle from "@/app/components/MaskToggle";
-import ThemeToggle from "@/app/components/ThemeToggle";
 import SaveNowButton from "@/app/components/SaveNowButton";
-import TabNav from "@/app/components/TabNav";
 import RestorePanel from "@/app/components/RestorePanel";
 import DownloadLink from "@/app/components/DownloadLink";
 import { toLocalString } from "@/lib/time";
 import { useTimezone, useMask } from "@/app/providers";
-import { DOWNLOAD_DISABLED_TITLE } from "@/lib/mask";
+import { useI18n } from "@/app/i18n";
 
 type TriggerFilter = "all" | "manual" | "auto" | "manual-backfill";
 type TypeFilter = "all" | "ap_metrics" | "floormap" | "sle_metrics" | "client_metrics" | "ap_events";
@@ -70,29 +67,28 @@ function TriggerBadge({ trigger }: { trigger: string }) {
 }
 
 function ApEventsBackfillButton({ onDone }: { onDone: () => void }) {
+  const { t } = useI18n();
   const [loading, setLoading] = useState(false);
   const [toast, setToast] = useState<{ msg: string; ok: boolean } | null>(null);
 
   const handleClick = async () => {
     if (loading) return;
     if (
-      !window.confirm(
-        "過去7日分のAPイベントを取得してCSV保存します。サイト数によっては数十秒かかる場合があります。実行しますか？"
-      )
+      !window.confirm(t("history.backfillConfirm"))
     ) {
       return;
     }
     setLoading(true);
     try {
       const result = await backfillApEvents(7);
-      const errSuffix = result.errors.length > 0 ? `（${result.errors.length}サイトでエラー）` : "";
+      const errSuffix = result.errors.length > 0 ? t("history.backfillErrors", { n: result.errors.length }) : "";
       setToast({
-        msg: `${result.new_events}件の新規イベントを取得しました（既存${result.skipped_existing}件はスキップ）${errSuffix}`,
+        msg: t("history.backfillDone", { added: result.new_events, skipped: result.skipped_existing }) + errSuffix,
         ok: result.errors.length === 0,
       });
       onDone();
     } catch {
-      setToast({ msg: "バックフィルに失敗しました", ok: false });
+      setToast({ msg: t("history.backfillFailed"), ok: false });
     } finally {
       setLoading(false);
       setTimeout(() => setToast(null), 5000);
@@ -108,7 +104,7 @@ function ApEventsBackfillButton({ onDone }: { onDone: () => void }) {
         style={{ borderColor: "var(--orange)", color: "var(--orange)" }}
       >
         <History className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
-        {loading ? "取得中..." : "過去7日分のイベントログを取得"}
+        {loading ? t("history.backfillBusy") : t("history.backfillRun")}
       </button>
       {toast && (
         <div
@@ -180,12 +176,13 @@ function TypeBadge({ fileType }: { fileType: FileType }) {
 
 function SnapshotsTab() {
   const { timezone } = useTimezone();
+  const { t } = useI18n();
   const { data: metas, isLoading } = useSWR<SnapshotDbMeta[]>("snapshot-dbs", fetchSnapshotDbs);
 
   return (
     <div className="space-y-4">
       <p className="text-xs font-mono" style={{ color: "var(--text-muted)" }}>
-        スナップショットDBスロット（最大2件）— 72時間分のメトリクスを保存
+        {t("history.snapshotSlotsDesc")}
       </p>
 
       {isLoading && (
@@ -214,7 +211,7 @@ function SnapshotsTab() {
                   {hasData && (
                     <span className="text-xs font-mono px-2 py-0.5 rounded border"
                       style={{ borderColor: "var(--green)", color: "var(--green)", backgroundColor: "rgba(0,255,128,0.08)" }}>
-                      有効
+                      {t("history.slotValid")}
                     </span>
                   )}
                 </div>
@@ -222,11 +219,11 @@ function SnapshotsTab() {
                 {hasData ? (
                   <div className="text-xs font-mono space-y-1">
                     <p style={{ color: "var(--text-primary)" }}>
-                      保存: {toLocalString(meta.saved_at!, timezone)}
+                      {t("history.savedAt", { time: toLocalString(meta.saved_at!, timezone) })}
                     </p>
                     {meta.from_dt && meta.to_dt && (
                       <p style={{ color: "var(--text-muted)" }}>
-                        期間: {toLocalString(meta.from_dt, timezone).slice(0, 16)}
+                        {t("history.period")}{toLocalString(meta.from_dt, timezone).slice(0, 16)}
                         {" "}〜{" "}
                         {toLocalString(meta.to_dt, timezone).slice(0, 16)}
                       </p>
@@ -247,7 +244,7 @@ function SnapshotsTab() {
                       style={{ borderColor: "var(--cyan)", color: "var(--cyan)", backgroundColor: "rgba(0,212,255,0.08)" }}
                     >
                       <Eye className="w-3.5 h-3.5" />
-                      閲覧
+                      {t("history.view")}
                     </Link>
                     <DownloadLink
                       href={getSnapshotDbDownloadUrl(meta.slot, timezone)}
@@ -271,6 +268,7 @@ function SnapshotsTab() {
 
 function CsvLogsTab() {
   const { timezone } = useTimezone();
+  const { t } = useI18n();
   const { masked } = useMask();
   const [selectedSiteId, setSelectedSiteId] = useState<string>("");
   const [selectedApId, setSelectedApId] = useState<string>("");
@@ -387,7 +385,7 @@ function CsvLogsTab() {
         filenames.length === 1 ? filenames[0] : "pseudonymized_logs.zip",
       );
     } catch (e) {
-      setPseudoError(e instanceof Error ? e.message : "仮名化ダウンロードに失敗しました");
+      setPseudoError(e instanceof Error ? e.message : t("pseudo.failed"));
     } finally {
       setPseudoBusy(false);
     }
@@ -395,14 +393,14 @@ function CsvLogsTab() {
 
   const handleDelete = async () => {
     const filenames = Array.from(selected);
-    if (!window.confirm(`${filenames.length} 件のログファイルを削除しますか？`)) return;
+    if (!window.confirm(t("history.deleteConfirm", { n: filenames.length }))) return;
     setDeleting(true);
     try {
       await deleteLogs(filenames);
       setSelected(new Set());
       await mutate();
     } catch {
-      alert("削除に失敗しました");
+      alert(t("history.deleteFailed"));
     } finally {
       setDeleting(false);
     }
@@ -412,7 +410,7 @@ function CsvLogsTab() {
     <div>
       {totalBytes > 0 && (
         <p className="text-xs font-mono mb-4" style={{ color: "var(--text-muted)" }}>
-          合計 {formatSize(totalBytes)}
+          {t("history.total", { size: formatSize(totalBytes) })}
         </p>
       )}
 
@@ -552,7 +550,7 @@ function CsvLogsTab() {
           style={{ borderColor: "var(--border-cyan)", backgroundColor: "var(--bg-card)" }}>
           <div className="flex items-center gap-3 flex-wrap">
             <span className="text-sm font-mono" style={{ color: "var(--text-secondary)" }}>
-              {selected.size} 件選択中
+              {t("history.selected", { n: selected.size })}
             </span>
             <DownloadLink
               href={getLogsZipUrl(Array.from(selected))}
@@ -561,7 +559,7 @@ function CsvLogsTab() {
               style={{ borderColor: "var(--cyan)", color: "var(--cyan)", backgroundColor: "rgba(0,212,255,0.08)" }}
             >
               <FileDown className="w-4 h-4" />
-              ZIP ダウンロード
+              {t("history.zipDownload")}
             </DownloadLink>
             {/* 通常のダウンロードとは別の導線にする（取り違えると実データが出る） */}
             <button
@@ -569,18 +567,18 @@ function CsvLogsTab() {
               disabled={masked || pseudoBusy || tooManyForPseudonymize}
               title={
                 masked
-                  ? DOWNLOAD_DISABLED_TITLE
+                  ? t("mask.downloadDisabled")
                   : tooManyForPseudonymize
-                  ? `一度に仮名化できるのは ${PSEUDONYMIZE_MAX_FILES} 件までです`
-                  : PSEUDONYMIZE_NOTICE
+                  ? t("pseudo.tooMany", { n: PSEUDONYMIZE_MAX_FILES })
+                  : t("pseudo.notice")
               }
               className="flex items-center gap-1.5 px-3 py-1.5 rounded border text-sm font-mono transition-all disabled:opacity-40"
               style={{ borderColor: "var(--green)", color: "var(--green)", backgroundColor: "rgba(0,255,128,0.08)" }}
             >
               <ShieldCheck className={`w-4 h-4 ${pseudoBusy ? "animate-pulse" : ""}`} />
               {pseudoBusy
-                ? "仮名化中..."
-                : `仮名化ダウンロード${selected.size > 1 ? "（ZIP）" : ""}`}
+                ? t("pseudo.busy")
+                : selected.size > 1 ? t("pseudo.downloadZip") : t("pseudo.download")}
             </button>
             <button
               onClick={handleDelete}
@@ -589,15 +587,15 @@ function CsvLogsTab() {
               style={{ borderColor: "var(--red)", color: "var(--red)", backgroundColor: "rgba(255,68,68,0.08)" }}
             >
               <Trash2 className="w-4 h-4" />
-              {deleting ? "削除中..." : "選択削除"}
+              {deleting ? t("history.deleting") : t("history.deleteSelected")}
             </button>
           </div>
           {/* 仮名化 ≠ 匿名化。落とす人がREADMEを読むとは限らないので導線の隣に置く */}
           <p className="text-xs mt-2 leading-relaxed" style={{ color: "var(--text-muted)" }}>
-            {PSEUDONYMIZE_NOTICE}
+            {t("pseudo.notice")}
             {tooManyForPseudonymize && (
               <span style={{ color: "var(--yellow)" }}>
-                {" "}一度に仮名化できるのは {PSEUDONYMIZE_MAX_FILES} 件までです（現在 {selected.size} 件選択中）。
+                {" "}{t("pseudo.tooManySelected", { n: PSEUDONYMIZE_MAX_FILES, selected: selected.size })}
               </span>
             )}
           </p>
@@ -618,8 +616,8 @@ function CsvLogsTab() {
       {!isLoading && filtered.length === 0 && (
         <p className="text-center py-20 text-sm" style={{ color: "var(--text-muted)" }}>
           {allRows.length === 0
-            ? "CSVログがありません。「Save Now」で保存してください。"
-            : "該当するログがありません。"}
+            ? t("history.noLogs")
+            : t("history.noMatchingLogs")}
         </p>
       )}
 
@@ -745,26 +743,17 @@ export default function HistoryPage() {
   return (
     <main className="min-h-screen p-6">
       <header className="flex items-center justify-between mb-8">
-        <h1 className="font-display font-bold text-2xl" style={{ color: "var(--text-primary)" }}>
+        <h1 className="m3-page-title">
           History
         </h1>
         <div className="flex items-center gap-2 flex-nowrap">
           <SaveNowButton />
-          <button
-            onClick={() => mutate()}
-            className="flex items-center gap-2 px-3 py-2 border rounded-lg text-sm transition-all whitespace-nowrap"
-            style={{ borderColor: "var(--border-cyan)", color: "var(--cyan)" }}
-          >
-            <RefreshCw className={`w-4 h-4 ${isLoading ? "animate-spin" : ""}`} />
+          <m3e-button variant="outlined" onClick={() => mutate()}>
+            <span slot="icon" className="inline-flex"><RefreshCw className={`w-4 h-4 ${isLoading ? "animate-spin" : ""}`} /></span>
             Refresh
-          </button>
-          <MaskToggle />
-          <ThemeToggle />
+          </m3e-button>
         </div>
       </header>
-
-      <TabNav />
-
       {/* タブ */}
       <div className="flex gap-1 mb-6 border-b" style={{ borderColor: "var(--border-cyan)" }}>
         {([

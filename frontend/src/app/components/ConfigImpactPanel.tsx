@@ -2,6 +2,7 @@
 
 import useSWR from "swr";
 import { ConfigImpact, fetchConfigImpact, ImpactVerdict } from "@/lib/api";
+import { useI18n } from "@/app/i18n";
 
 const VERDICT_STYLES: Record<ImpactVerdict, { label: string; color: string; bg: string }> = {
   improved: { label: "Improved", color: "var(--green)", bg: "rgba(0,255,136,0.08)" },
@@ -46,6 +47,7 @@ function MetricCompareCard({ metric }: { metric: ConfigImpact["metrics"][number]
 }
 
 export function ImpactPanel({ changeId }: { changeId: number }) {
+  const { t } = useI18n();
   const { data, isLoading, error } = useSWR<ConfigImpact>(
     `config-impact-${changeId}`,
     () => fetchConfigImpact(changeId),
@@ -54,14 +56,14 @@ export function ImpactPanel({ changeId }: { changeId: number }) {
   if (isLoading) {
     return (
       <div className="py-4 text-sm animate-pulse" style={{ color: "var(--cyan)" }}>
-        影響分析中...
+        {t("insights.analyzingImpact")}
       </div>
     );
   }
   if (error || !data) {
     return (
       <div className="py-4 text-sm" style={{ color: "var(--red)" }}>
-        影響分析の取得に失敗しました
+        {t("impact.fetchFailed")}
       </div>
     );
   }
@@ -71,12 +73,12 @@ export function ImpactPanel({ changeId }: { changeId: number }) {
       <div className="flex items-center gap-3">
         <VerdictBadge verdict={data.verdict} />
         <span className="text-xs font-mono" style={{ color: "var(--text-muted)" }}>
-          比較区間: 変更前{data.before_hours}h vs 後{data.after_hours}h
+          {t("impact.window", { before: data.before_hours, after: data.after_hours })}
         </span>
       </div>
       {data.verdict === "insufficient_data" ? (
         <p className="text-xs" style={{ color: "var(--text-muted)" }}>
-          変更後のデータが不足しているため判定できません（最低1h必要）
+          {t("impact.insufficient")}
         </p>
       ) : (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">

@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import useSWR, { mutate as globalMutate } from "swr";
 import { fetchSettings, fetchAllSites, updateSettings, pollNow } from "@/lib/api";
 import { useTimezone } from "@/app/providers";
+import { useI18n } from "@/app/i18n";
 import EnvironmentsSection from "./EnvironmentsSection";
 
 interface SettingsButtonProps {
@@ -38,6 +39,7 @@ export default function SettingsButton({ asMenuItem }: SettingsButtonProps = {})
 
 function SettingsModal({ onClose }: { onClose: () => void }) {
   const { setTimezone: setGlobalTimezone } = useTimezone();
+  const { t } = useI18n();
   const { data, mutate } = useSWR("settings", fetchSettings);
   const { data: allSites } = useSWR("all-sites", fetchAllSites);
 
@@ -108,7 +110,7 @@ function SettingsModal({ onClose }: { onClose: () => void }) {
 
   const toggleLongHistory = () => {
     const next = !(longHistory ?? false);
-    if (next && !window.confirm("250AP環境ではDBが数GB規模になりえます。よろしいですか？")) return;
+    if (next && !window.confirm(t("settings.longHistoryConfirm"))) return;
     setLongHistory(next);
   };
 
@@ -116,7 +118,7 @@ function SettingsModal({ onClose }: { onClose: () => void }) {
     if (!canApply) return;
     const clientPollSeconds = Number(clientPollMinutes) * 60;
     if (clientPollSeconds < 300) {
-      setToast({ msg: "Client Polling Interval は最小5分です", ok: false });
+      setToast({ msg: t("settings.clientPollMin"), ok: false });
       setTimeout(() => setToast(null), 5000);
       return;
     }
@@ -144,13 +146,13 @@ function SettingsModal({ onClose }: { onClose: () => void }) {
       globalMutate("sites");
       pollNow().catch(() => {});
 
-      setToast({ msg: "設定を反映しました", ok: true });
+      setToast({ msg: t("settings.applied"), ok: true });
       setTimeout(() => setToast(null), 3000);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "設定の変更に失敗しました";
+      const msg = err instanceof Error ? err.message : t("settings.applyFailed");
       const isTimezoneError = msg.includes("タイムゾーン");
       setToast({
-        msg: isTimezoneError ? `${msg}。例: Asia/Tokyo, UTC, America/New_York` : msg,
+        msg: isTimezoneError ? `${msg}${t("settings.timezoneExample")}` : msg,
         ok: false,
       });
       setTimeout(() => setToast(null), 5000);
@@ -205,11 +207,11 @@ function SettingsModal({ onClose }: { onClose: () => void }) {
                 className="w-28 px-3 py-2 rounded border bg-transparent text-sm font-mono"
                 style={{ borderColor: "var(--border-cyan)", color: "var(--text-primary)" }}
               />
-              <span className="text-sm" style={{ color: "var(--text-muted)" }}>秒（30〜3600）</span>
+              <span className="text-sm" style={{ color: "var(--text-muted)" }}>{t("settings.secondsRange")}</span>
             </div>
             {data && (
               <p className="text-xs mt-1 font-mono" style={{ color: "var(--text-muted)" }}>
-                現在: {data.polling_interval_seconds} 秒
+                {t("settings.currentSeconds", { n: data.polling_interval_seconds })}
               </p>
             )}
           </div>
@@ -230,11 +232,11 @@ function SettingsModal({ onClose }: { onClose: () => void }) {
                 className="w-28 px-3 py-2 rounded border bg-transparent text-sm font-mono"
                 style={{ borderColor: "var(--border-cyan)", color: "var(--text-primary)" }}
               />
-              <span className="text-sm" style={{ color: "var(--text-muted)" }}>分（1〜1440）</span>
+              <span className="text-sm" style={{ color: "var(--text-muted)" }}>{t("settings.minutesRange")}</span>
             </div>
             {data && (
               <p className="text-xs mt-1 font-mono" style={{ color: "var(--text-muted)" }}>
-                現在: {data.log_interval_minutes} 分
+                {t("settings.currentMinutes", { n: data.log_interval_minutes })}
               </p>
             )}
           </div>
@@ -255,11 +257,11 @@ function SettingsModal({ onClose }: { onClose: () => void }) {
                 className="w-28 px-3 py-2 rounded border bg-transparent text-sm font-mono"
                 style={{ borderColor: "var(--border-cyan)", color: "var(--text-primary)" }}
               />
-              <span className="text-sm" style={{ color: "var(--text-muted)" }}>日（1〜365）</span>
+              <span className="text-sm" style={{ color: "var(--text-muted)" }}>{t("settings.daysRange")}</span>
             </div>
             {data && (
               <p className="text-xs mt-1 font-mono" style={{ color: "var(--text-muted)" }}>
-                現在: {data.log_retention_days} 日 / 上限 500 MB
+                {t("settings.currentRetention", { n: data.log_retention_days })}
               </p>
             )}
           </div>
@@ -279,11 +281,11 @@ function SettingsModal({ onClose }: { onClose: () => void }) {
                 className="w-28 px-3 py-2 rounded border bg-transparent text-sm font-mono"
                 style={{ borderColor: "var(--border-cyan)", color: "var(--text-primary)" }}
               />
-              <span className="text-sm" style={{ color: "var(--text-muted)" }}>分（最小5）</span>
+              <span className="text-sm" style={{ color: "var(--text-muted)" }}>{t("settings.minutesMin5")}</span>
             </div>
             {data && (
               <p className="text-xs mt-1 font-mono" style={{ color: "var(--text-muted)" }}>
-                現在: {Math.round(data.client_polling_interval_seconds / 60)} 分（{data.client_polling_interval_seconds} 秒）
+                {t("settings.currentClientPoll", { min: Math.round(data.client_polling_interval_seconds / 60), sec: data.client_polling_interval_seconds })}
               </p>
             )}
           </div>
@@ -320,7 +322,7 @@ function SettingsModal({ onClose }: { onClose: () => void }) {
             </div>
             {data && (
               <p className="text-xs mt-1 font-mono" style={{ color: "var(--text-muted)" }}>
-                現在: {data.metrics_retention_days} 日間保持中 — 有効化で30日保持＋各画面に 30d ボタンを表示
+                {t("settings.currentLongHistory", { n: data.metrics_retention_days })}
               </p>
             )}
           </div>
@@ -340,7 +342,7 @@ function SettingsModal({ onClose }: { onClose: () => void }) {
             />
             {data && (
               <p className="text-xs mt-1 font-mono" style={{ color: "var(--text-muted)" }}>
-                現在: {data.timezone} — 例: Asia/Tokyo, UTC, America/New_York
+                {t("settings.currentTimezone", { tz: data.timezone })}
               </p>
             )}
           </div>
@@ -368,7 +370,7 @@ function SettingsModal({ onClose }: { onClose: () => void }) {
                 type="text"
                 value={siteSearch}
                 onChange={(e) => setSiteSearch(e.target.value)}
-                placeholder="サイト名で絞り込み..."
+                placeholder={t("settings.siteFilter")}
                 className="w-full pl-8 pr-3 py-1.5 rounded border bg-transparent text-xs font-mono"
                 style={{ borderColor: "var(--border-cyan)", color: "var(--text-primary)" }}
               />
@@ -381,18 +383,18 @@ function SettingsModal({ onClose }: { onClose: () => void }) {
                 className="text-xs font-mono px-2 py-1 rounded border transition-all"
                 style={{ borderColor: "var(--border-cyan)", color: "var(--cyan)" }}
               >
-                全選択
+                {t("settings.selectAll")}
               </button>
               <button
                 onClick={deselectAll}
                 className="text-xs font-mono px-2 py-1 rounded border transition-all"
                 style={{ borderColor: "var(--chart-grid)", color: "var(--text-muted)" }}
               >
-                全解除
+                {t("settings.deselectAll")}
               </button>
               {noneSelected && (
                 <span className="text-xs font-mono self-center" style={{ color: "var(--text-muted)" }}>
-                  ※ 全解除 = All Sites として扱います
+                  {t("settings.noneMeansAll")}
                 </span>
               )}
             </div>
@@ -412,7 +414,7 @@ function SettingsModal({ onClose }: { onClose: () => void }) {
                 </p>
               ) : filteredSites.length === 0 ? (
                 <p className="text-xs font-mono p-3 text-center" style={{ color: "var(--text-muted)" }}>
-                  該当なし
+                  {t("settings.noMatch")}
                 </p>
               ) : (
                 filteredSites.map((site) => (

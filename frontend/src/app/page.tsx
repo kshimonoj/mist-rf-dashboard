@@ -1,18 +1,12 @@
 "use client";
 
-import { RefreshCw, Wifi, WifiOff, Activity, Play, Settings, Tag as TagIcon } from "lucide-react";
+import { Wifi, WifiOff, Activity } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import { fetchSites, SiteInfo } from "@/lib/api";
-import MaskToggle from "./components/MaskToggle";
-import ThemeToggle from "./components/ThemeToggle";
-import SaveNowButton from "./components/SaveNowButton";
-import PollNowButton from "./components/PollNowButton";
-import SettingsButton from "./components/SettingsModal";
-import SnapshotButton from "./components/SnapshotModal";
-import Dropdown from "./components/Dropdown";
-import TabNav, { HomeTab } from "./components/TabNav";
+import { useShell } from "./components/AppShell";
+import { useI18n } from "./i18n";
 import FloorMapTab, { FloorMapTabHandle } from "./components/FloorMapTab";
 
 function SiteCard({ site }: { site: SiteInfo }) {
@@ -21,13 +15,7 @@ function SiteCard({ site }: { site: SiteInfo }) {
   return (
     <Link href={`/sites/${site.id}`}>
       <div
-        className="border rounded-lg p-5 hover:shadow-lg transition-all cursor-pointer group"
-        style={{
-          borderColor: "var(--border-cyan)",
-          backgroundColor: "var(--bg-card)",
-        }}
-        onMouseEnter={(e) => (e.currentTarget.style.borderColor = "var(--border-cyan-hover)")}
-        onMouseLeave={(e) => (e.currentTarget.style.borderColor = "var(--border-cyan)")}
+        className="m3-card p-5 cursor-pointer group"
       >
         <div className="flex items-start justify-between mb-4">
           <div>
@@ -85,17 +73,25 @@ function SiteCard({ site }: { site: SiteInfo }) {
 }
 
 export default function HomePage() {
-  const [activeTab, setActiveTab] = useState<HomeTab>("Site Overview");
-  const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
+  // Site Overview / Floor Map の切替は左ナビ（AppShell）が持つ
+  const { homeTab, setHomeTab, registerFloorMapRows } = useShell();
+  const { t } = useI18n();
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const floorMapRef = useRef<FloorMapTabHandle>(null);
 
-  // 他ページの Floor Map タブから "/?tab=floormap" で遷移してきた場合、初期表示を合わせる
+  // "/?tab=floormap" で来た場合（他ページの左ナビ・ブックマーク）は初期表示を合わせる
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    if (params.get("tab") === "floormap") setActiveTab("Floor Map");
-  }, []);
+    setHomeTab(params.get("tab") === "floormap" ? "floormap" : "overview");
+  }, [setHomeTab]);
 
-  const { data: sites, isLoading, mutate } = useSWR<SiteInfo[]>(
+  // 上部バーの Save Now が Floor Map の行も一緒に保存できるよう、取り出し口を登録する
+  useEffect(() => {
+    registerFloorMapRows(() => floorMapRef.current?.getRows() ?? null);
+    return () => registerFloorMapRows(null);
+  }, [registerFloorMapRows]);
+
+  const { data: sites, isLoading } = useSWR<SiteInfo[]>(
     "sites",
     () => fetchSites().then((d) => { setLastUpdated(new Date()); return d; }),
     { refreshInterval: 300000 }
@@ -106,97 +102,52 @@ export default function HomePage() {
 
   return (
     <main className="min-h-screen p-6">
-      <header className="flex items-center justify-between mb-8">
+      <header className="flex items-center justify-between mb-6">
         <div>
-          <h1
-            className="font-display font-extrabold text-3xl tracking-widest"
-            style={{ color: "var(--cyan)" }}
-          >
-            Mist RF Dashboard
+          <h1 className="m3-page-title">
+            {homeTab === "floormap" ? t("nav.floormap") : t("nav.overview")}
           </h1>
           <p className="text-xs mt-1" style={{ color: "var(--text-muted)" }}>
-            HPE Mist AP 監視
+            {t("app.subtitle")}
           </p>
         </div>
-        <div className="flex items-center gap-2 flex-nowrap">
-          <div className="text-right mr-2 whitespace-nowrap">
-            <p className="text-xs whitespace-nowrap" style={{ color: "var(--text-muted)" }}>Last updated</p>
-            <p className="text-xs font-mono whitespace-nowrap" style={{ color: "var(--text-secondary)" }}>
-              {lastUpdated.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
-            </p>
-          </div>
-          <button
-            onClick={() => mutate()}
-            className="flex items-center gap-2 px-3 py-2 border rounded-lg text-sm transition-all whitespace-nowrap"
-            style={{ borderColor: "var(--border-cyan)", color: "var(--cyan)" }}
-          >
-            <RefreshCw className={`w-4 h-4 ${isLoading ? "animate-spin" : ""}`} />
-            Refresh
-          </button>
-          <Dropdown label="実行" icon={<Play className="w-4 h-4" />}>
-            {() => (
-              <>
-                <PollNowButton asMenuItem onSuccess={() => mutate()} />
-                <SaveNowButton asMenuItem getFloorMapRows={() => floorMapRef.current?.getRows() ?? null} />
-                <SnapshotButton asMenuItem />
-              </>
-            )}
-          </Dropdown>
-          <Dropdown ariaLabel="設定" icon={<Settings className="w-4 h-4" />}>
-            {(close) => (
-              <>
-                <SettingsButton asMenuItem />
-                <Link
-                  href="/tags"
-                  role="menuitem"
-                  onClick={close}
-                  className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left transition-colors"
-                  style={{ color: "var(--cyan)" }}
-                  onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "var(--bg-hover)")}
-                  onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "")}
-                >
-                  <TagIcon className="w-4 h-4" />
-                  Tags
-                </Link>
-              </>
-            )}
-          </Dropdown>
-          <MaskToggle />
-          <ThemeToggle />
+        <div className="text-right whitespace-nowrap">
+          <p className="text-xs whitespace-nowrap" style={{ color: "var(--text-muted)" }}>{t("home.lastUpdated")}</p>
+          <p className="text-xs font-mono whitespace-nowrap" style={{ color: "var(--text-secondary)" }}>
+            {lastUpdated
+              ? lastUpdated.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+              : "—"}
+          </p>
         </div>
       </header>
 
-      <TabNav homeTab={activeTab} onHomeTabChange={setActiveTab} />
-
       {/* Always mounted — visibility controlled by CSS to preserve state */}
-      <div className={activeTab === "Floor Map" ? "block" : "hidden"}>
+      <div className={homeTab === "floormap" ? "block" : "hidden"}>
         <FloorMapTab ref={floorMapRef} />
       </div>
 
-      <div className={activeTab === "Site Overview" ? "block" : "hidden"}>
+      <div className={homeTab === "overview" ? "block" : "hidden"}>
         <div className="grid grid-cols-2 gap-4 mb-8 max-w-sm">
           <div
-            className="border rounded-lg p-4 flex items-center gap-3"
-            style={{ borderColor: "var(--border-cyan)", backgroundColor: "var(--bg-card)" }}
+            className="m3-surface p-4 flex items-center gap-3"
           >
             <Wifi className="w-6 h-6" style={{ color: "var(--green)" }} />
             <div>
               <p className="text-3xl font-bold" style={{ color: "var(--text-primary)" }}>
                 {totalOnline}
               </p>
-              <p className="text-sm" style={{ color: "var(--text-muted)" }}>Online APs</p>
+              <p className="text-sm" style={{ color: "var(--text-muted)" }}>{t("home.onlineAps")}</p>
             </div>
           </div>
           <div
-            className="border rounded-lg p-4 flex items-center gap-3"
-            style={{ borderColor: "var(--border-cyan)", backgroundColor: "var(--bg-card)" }}
+            className="m3-surface p-4 flex items-center gap-3"
           >
             <WifiOff className="w-6 h-6" style={{ color: "var(--red)" }} />
             <div>
               <p className="text-3xl font-bold" style={{ color: "var(--text-primary)" }}>
                 {totalAps - totalOnline}
               </p>
-              <p className="text-sm" style={{ color: "var(--text-muted)" }}>Offline APs</p>
+              <p className="text-sm" style={{ color: "var(--text-muted)" }}>{t("home.offlineAps")}</p>
             </div>
           </div>
         </div>
@@ -204,7 +155,7 @@ export default function HomePage() {
         {isLoading && (
           <div className="flex justify-center py-20">
             <div className="text-sm animate-pulse" style={{ color: "var(--cyan)" }}>
-              Loading sites...
+              {t("home.loadingSites")}
             </div>
           </div>
         )}
@@ -219,7 +170,7 @@ export default function HomePage() {
 
         {!isLoading && sites?.length === 0 && (
           <div className="text-center py-20" style={{ color: "var(--text-muted)" }}>
-            No sites found. Check your API token and Org ID.
+            {t("home.noSites")}
           </div>
         )}
       </div>

@@ -4,6 +4,8 @@ import { createContext, useContext, useState, useEffect, ReactNode } from "react
 import { EyeOff } from "lucide-react";
 import { fetchAllSites, fetchSettings } from "@/lib/api";
 import { isMaskEnabled, setMaskEnabled } from "@/lib/mask";
+import { I18nProvider, useI18n } from "./i18n";
+import AppShell from "./components/AppShell";
 
 interface TimezoneContextValue {
   timezone: string;
@@ -42,22 +44,21 @@ function toggleMask(next: boolean): void {
 }
 
 function MaskBanner({ onDisable }: { onDisable: () => void }) {
+  const { t } = useI18n();
   return (
     <div
-      className="sticky top-0 z-50 flex items-center justify-center gap-3 px-4 py-2 text-sm font-bold"
+      className="flex items-center justify-center gap-3 px-4 py-2 text-sm font-bold"
       style={{ backgroundColor: "#f59e0b", color: "#1f2937" }}
       role="status"
     >
       <EyeOff className="w-4 h-4 shrink-0" />
-      <span>
-        デモ用マスク表示中 — AP名・サイト名・MAC・IP などは架空の値です（実データではありません）
-      </span>
+      <span>{t("mask.banner")}</span>
       <button
         onClick={onDisable}
         className="px-2 py-0.5 rounded border text-xs font-bold whitespace-nowrap"
         style={{ borderColor: "#1f2937", color: "#1f2937" }}
       >
-        解除
+        {t("mask.disable")}
       </button>
     </div>
   );
@@ -80,19 +81,32 @@ export function Providers({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!masked) return;
     // タブのタイトルにも出す（画面共有ではタブが見える）
-    const original = document.title;
-    document.title = `【マスク中】${original}`;
+    // クライアント側の画面遷移で Next.js が <title> を書き戻すので、変わるたびに付け直す
+    const prefix = "【マスク中】";
+    const apply = () => {
+      if (!document.title.startsWith(prefix)) document.title = `${prefix}${document.title}`;
+    };
+    apply();
+    const observer = new MutationObserver(apply);
+    observer.observe(document.head, { subtree: true, childList: true, characterData: true });
     // サイト名を先に採番しておく。自由文（分析条件など）の置き換えは
     // 「すでに採番済みの実名」を手掛かりにするため、早めに一覧を通しておく。
     fetchAllSites().catch(() => {});
-    return () => { document.title = original; };
+    return () => {
+      observer.disconnect();
+      if (document.title.startsWith(prefix)) document.title = document.title.slice(prefix.length);
+    };
   }, [masked]);
 
   return (
     <MaskContext.Provider value={{ masked, toggle: () => toggleMask(!masked) }}>
       <TimezoneContext.Provider value={{ timezone, setTimezone }}>
-        {masked && <MaskBanner onDisable={() => toggleMask(false)} />}
-        {children}
+        <I18nProvider>
+          {/* バナーは上部バーと一緒に固定する（本文・左ナビと重ならない） */}
+          <AppShell banner={masked ? <MaskBanner onDisable={() => toggleMask(false)} /> : null}>
+            {children}
+          </AppShell>
+        </I18nProvider>
       </TimezoneContext.Provider>
     </MaskContext.Provider>
   );

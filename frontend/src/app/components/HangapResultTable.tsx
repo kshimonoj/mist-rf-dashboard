@@ -11,6 +11,8 @@ import {
   HangapCell, HangapColumnKind, HangapFilter, HangapFilters, HangapResultPage,
 } from "@/lib/api";
 import DownloadLink from "@/app/components/DownloadLink";
+import { useI18n } from "@/app/i18n";
+import { hangapColumnLabel } from "@/lib/hangapLabels";
 
 /**
  * 結果テーブル。**分析直後の結果と保存済み結果で同じこのコンポーネントを使う。**
@@ -75,12 +77,12 @@ function emptyFilter(kind: HangapColumnKind): HangapFilter {
 }
 
 /** 条件を「AP-01 を含む」のような短い説明にする（何で絞っているかを画面に出すため） */
-function describeFilter(f: HangapFilter): string {
+function describeFilter(f: HangapFilter, t: (key: string, vars?: Record<string, string | number>) => string): string {
   switch (f.kind) {
-    case "text": return `「${f.text}」を含む`;
+    case "text": return t("hangapTable.contains", { text: f.text });
     case "enum": return f.values.join(" / ");
-    case "number": return `${f.min || "下限なし"} 〜 ${f.max || "上限なし"}`;
-    case "time": return `${f.from || "開始なし"} 〜 ${f.to || "終了なし"}`;
+    case "number": return `${f.min || t("hangapTable.noMin")} 〜 ${f.max || t("hangapTable.noMax")}`;
+    case "time": return `${f.from || t("hangapTable.noFrom")} 〜 ${f.to || t("hangapTable.noTo")}`;
     case "bool": return f.value ? "True" : "False";
   }
 }
@@ -105,6 +107,7 @@ function FilterPanel({
   onChange: (next: HangapFilter) => void;
   onClose: () => void;
 }) {
+  const { t, lang } = useI18n();
   const label = (text: string) => (
     <span className="block text-[10px] mb-0.5" style={{ color: "var(--text-muted)" }}>{text}</span>
   );
@@ -125,7 +128,7 @@ function FilterPanel({
         }}
       >
       <div className="flex items-center gap-2 mb-2">
-        <span className="text-xs truncate" style={{ color: "var(--text-primary)" }}>{column}</span>
+        <span className="text-xs truncate" style={{ color: "var(--text-primary)" }}>{hangapColumnLabel(column, lang)}</span>
         <button onClick={onClose} className="ml-auto" style={{ color: "var(--text-muted)" }}>
           <X className="w-3.5 h-3.5" />
         </button>
@@ -136,7 +139,7 @@ function FilterPanel({
           autoFocus
           value={value.text}
           onChange={(e) => onChange({ kind: "text", text: e.target.value })}
-          placeholder="部分一致（大小文字は区別しない）"
+          placeholder={t("hangapTable.textPlaceholder")}
           className="w-full px-2 py-1 rounded border text-xs"
           style={inputStyle}
         />
@@ -172,7 +175,7 @@ function FilterPanel({
       {value.kind === "number" && (
         <div className="grid grid-cols-2 gap-2">
           <label className="text-xs">
-            {label("下限")}
+            {label(t("hangapTable.min"))}
             <input
               autoFocus
               value={value.min}
@@ -183,7 +186,7 @@ function FilterPanel({
             />
           </label>
           <label className="text-xs">
-            {label("上限")}
+            {label(t("hangapTable.max"))}
             <input
               value={value.max}
               inputMode="decimal"
@@ -198,7 +201,7 @@ function FilterPanel({
       {value.kind === "time" && (
         <div className="space-y-2">
           <label className="text-xs block">
-            {label("開始")}
+            {label(t("hangapTable.from"))}
             <input
               type="datetime-local"
               step={1}
@@ -209,7 +212,7 @@ function FilterPanel({
             />
           </label>
           <label className="text-xs block">
-            {label("終了")}
+            {label(t("hangapTable.to"))}
             <input
               type="datetime-local"
               step={1}
@@ -220,7 +223,7 @@ function FilterPanel({
             />
           </label>
           <p className="text-[10px]" style={{ color: "var(--text-muted)" }}>
-            ログの時刻表記（タイムゾーンなし）で比較します。
+            {t("hangapTable.timeNote")}
           </p>
         </div>
       )}
@@ -228,7 +231,7 @@ function FilterPanel({
       {value.kind === "bool" && (
         <div className="flex flex-wrap gap-1.5">
           {([
-            [null, "指定なし"],
+            [null, t("common.none")],
             [true, "True"],
             [false, "False"],
           ] as const).map(([v, text]) => (
@@ -253,7 +256,7 @@ function FilterPanel({
         className="mt-2 text-[10px]"
         style={{ color: "var(--cyan)" }}
       >
-        この列の条件を消す
+        {t("hangapTable.clearColumn")}
       </button>
       </div>
     </>
@@ -265,6 +268,7 @@ function FilterPanel({
 // ---------------------------------------------------------------------------
 
 export default function HangapResultTable({ source }: { source: HangapResultSource }) {
+  const { t, lang } = useI18n();
   const [offset, setOffset] = useState(0);
   const [sort, setSort] = useState<string | null>(null);
   const [order, setOrder] = useState<"asc" | "desc">("asc");
@@ -376,18 +380,18 @@ export default function HangapResultTable({ source }: { source: HangapResultSour
             style={btnStyle}
           >
             <Download className="w-4 h-4" />
-            {format} ダウンロード
+            {t("common.download", { format })}
           </DownloadLink>
         ))}
         <span className="text-xs" style={{ color: "var(--text-muted)" }}>
-          ダウンロードは常に全 {page?.columns.length ?? 30} 列・全行（画面のフィルタ・列順の影響を受けません）
+          {t("hangapTable.downloadNote", { n: page?.columns.length ?? 30 })}
         </span>
       </div>
 
       {/* 回復状況のショートカット。列フィルタ（複数選択）と同じ状態を書き換えるだけで、
           別のフィルタは持たない（2 つの絞り込みが食い違う状態を作らない） */}
       <div className="flex flex-wrap items-center gap-2 mb-2">
-        <span className="text-xs" style={{ color: "var(--text-muted)" }}>回復状況:</span>
+        <span className="text-xs" style={{ color: "var(--text-muted)" }}>{hangapColumnLabel("回復状況", lang)}:</span>
         {[null, ...(page?.enum_choices["回復状況"] ?? [])].map((choice) => {
           const current = filters["回復状況"];
           const selected =
@@ -409,7 +413,7 @@ export default function HangapResultTable({ source }: { source: HangapResultSour
                   : { borderColor: "var(--chart-grid)", color: "var(--text-muted)" }
               }
             >
-              {choice ?? "すべて"}
+              {choice ?? t("common.all")}
             </button>
           );
         })}
@@ -423,24 +427,24 @@ export default function HangapResultTable({ source }: { source: HangapResultSour
             checked={showAllColumns}
             onChange={(e) => setShowAllColumns(e.target.checked)}
           />
-          全列を表示
+          {t("hangapTable.showAll")}
         </label>
         <button
           onClick={resetColumnOrder}
           disabled={columnOrder === null}
           className="flex items-center gap-1 px-2 py-1 rounded border text-xs disabled:opacity-40"
           style={{ borderColor: "var(--chart-grid)", color: "var(--text-secondary)" }}
-          title="列の並び順を RESULT_COLUMNS の既定に戻す"
+          title={t("hangapTable.resetOrderTitle")}
         >
           <RotateCcw className="w-3 h-3" />
-          列順を既定に戻す
+          {t("hangapTable.resetOrder")}
         </button>
         <span className="text-xs" style={{ color: "var(--text-muted)" }}>
-          列は見出しの <GripVertical className="inline w-3 h-3" /> をドラッグして並べ替えられます
+          {t("hangapTable.dragHintBefore")} <GripVertical className="inline w-3 h-3" /> {t("hangapTable.dragHintAfter")}
         </span>
         <span className="ml-auto text-xs" style={{ color: "var(--text-muted)" }}>
           {page
-            ? `${page.total} 件中 ${page.total === 0 ? 0 : offset + 1}–${Math.min(offset + PAGE_SIZE, page.total)} 件`
+            ? t("hangapTable.range", { total: page.total, from: page.total === 0 ? 0 : offset + 1, to: Math.min(offset + PAGE_SIZE, page.total) })
             : ""}
         </span>
         <button
@@ -449,7 +453,7 @@ export default function HangapResultTable({ source }: { source: HangapResultSour
           className="px-2 py-1 rounded border text-xs disabled:opacity-40"
           style={{ borderColor: "var(--chart-grid)", color: "var(--text-secondary)" }}
         >
-          前へ
+          {t("common.prev")}
         </button>
         <button
           onClick={() => setOffset((v) => v + PAGE_SIZE)}
@@ -457,7 +461,7 @@ export default function HangapResultTable({ source }: { source: HangapResultSour
           className="px-2 py-1 rounded border text-xs disabled:opacity-40"
           style={{ borderColor: "var(--chart-grid)", color: "var(--text-secondary)" }}
         >
-          次へ
+          {t("common.next")}
         </button>
       </div>
 
@@ -469,7 +473,7 @@ export default function HangapResultTable({ source }: { source: HangapResultSour
         >
           <FilterIcon className="w-3.5 h-3.5" style={{ color: "var(--cyan)" }} />
           <span className="text-xs" style={{ color: "var(--cyan)" }}>
-            フィルタ {activeColumns.length} 列 → {page?.total ?? 0} 件
+            {t("hangapTable.filterSummary", { cols: activeColumns.length, n: page?.total ?? 0 })}
           </span>
           {activeColumns.map(({ column, f }) => (
             <span
@@ -477,7 +481,7 @@ export default function HangapResultTable({ source }: { source: HangapResultSour
               className="flex items-center gap-1 px-2 py-0.5 rounded border text-xs"
               style={{ borderColor: "var(--chart-grid)", color: "var(--text-secondary)" }}
             >
-              {column}: {describeFilter(f)}
+              {hangapColumnLabel(column, lang)}: {describeFilter(f, t)}
               <button
                 onClick={() => updateFilter(column, emptyFilter(f.kind))}
                 style={{ color: "var(--text-muted)" }}
@@ -491,14 +495,14 @@ export default function HangapResultTable({ source }: { source: HangapResultSour
             className="ml-auto px-2 py-1 rounded border text-xs"
             style={btnStyle}
           >
-            フィルタを一括解除
+            {t("hangapTable.clearAll")}
           </button>
         </div>
       )}
 
       {isLoading && !page ? (
         <div className="flex justify-center py-16">
-          <div className="text-sm animate-pulse" style={{ color: "var(--cyan)" }}>Loading result...</div>
+          <div className="text-sm animate-pulse" style={{ color: "var(--cyan)" }}>{t("hangapTable.loading")}</div>
         </div>
       ) : !page || page.total === 0 ? (
         <div
@@ -506,8 +510,8 @@ export default function HangapResultTable({ source }: { source: HangapResultSour
           style={{ ...cardStyle, color: "var(--text-secondary)" }}
         >
           {activeColumns.length > 0
-            ? "フィルタに一致する区間はありません（フィルタを解除すると全件表示に戻ります）"
-            : "検出された区間はありません（0 件）"}
+            ? t("hangapTable.noMatch")
+            : t("hangapTable.noRows")}
         </div>
       ) : (
         <div className="border rounded-lg overflow-x-auto" style={cardStyle}>
@@ -546,16 +550,16 @@ export default function HangapResultTable({ source }: { source: HangapResultSour
                           }}
                           onDragEnd={() => setDragging(null)}
                           className="cursor-grab"
-                          title="ドラッグして列を並べ替え"
+                          title={t("hangapTable.dragTitle")}
                         >
                           <GripVertical className="w-3 h-3" />
                         </span>
                         <button
                           className="inline-flex items-center gap-1"
                           onClick={() => toggleSort(col)}
-                          title="クリックで並べ替え"
+                          title={t("hangapTable.sortTitle")}
                         >
-                          {col}
+                          {hangapColumnLabel(col, lang)}
                           <ArrowUpDown
                             className="w-3 h-3"
                             style={{ color: sort === col ? "var(--cyan)" : "var(--text-muted)" }}
@@ -578,7 +582,7 @@ export default function HangapResultTable({ source }: { source: HangapResultSour
                                   }
                             );
                           }}
-                          title="この列で絞り込む"
+                          title={t("hangapTable.filterTitle")}
                         >
                           <FilterIcon
                             className="w-3 h-3"

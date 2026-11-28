@@ -2,7 +2,7 @@
 
 import { AnchorHTMLAttributes, ReactNode } from "react";
 import { useMask } from "@/app/providers";
-import { DOWNLOAD_DISABLED_TITLE } from "@/lib/mask";
+import { useI18n } from "@/app/i18n";
 
 interface DownloadLinkProps extends Pick<AnchorHTMLAttributes<HTMLAnchorElement>, "download"> {
   href: string;
@@ -24,6 +24,7 @@ export default function DownloadLink({
   href, className, style, download, children, disabled, title,
 }: DownloadLinkProps) {
   const { masked } = useMask();
+  const { t } = useI18n();
   const blocked = masked || disabled;
 
   if (blocked) {
@@ -31,7 +32,7 @@ export default function DownloadLink({
       <span
         className={`${className ?? ""} pointer-events-none opacity-40 cursor-not-allowed`}
         style={style}
-        title={masked ? DOWNLOAD_DISABLED_TITLE : title}
+        title={masked ? t("mask.downloadDisabled") : title}
         aria-disabled="true"
       >
         {children}

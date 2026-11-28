@@ -16,14 +16,12 @@ import {
   fetchPseudonymizeLimits,
   restorePseudonymized,
   RESTORE_COUNT_LABELS,
-  RESTORE_LIMITS_NOTICE,
   RESTORE_MAX_UPLOAD_BYTES,
-  RESTORE_NOTICE,
   RESTORE_RESIDUAL_LABELS,
   RestoreReport,
 } from "@/lib/api";
 import { useMask } from "@/app/providers";
-import { DOWNLOAD_DISABLED_TITLE } from "@/lib/mask";
+import { useI18n } from "@/app/i18n";
 
 const DEFAULT_EXTENSIONS = [".csv", ".tsv", ".json", ".txt", ".md", ".log", ".xlsx"];
 
@@ -35,6 +33,7 @@ function formatSize(bytes: number) {
 
 export default function RestorePanel() {
   const { masked } = useMask();
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [files, setFiles] = useState<File[]>([]);
   const [noTime, setNoTime] = useState(false);
@@ -76,7 +75,7 @@ export default function RestorePanel() {
       setReport(result.report);
       setSavedName(result.filename);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "復元に失敗しました");
+      setError(e instanceof Error ? e.message : t("restore.failed"));
     } finally {
       setBusy(false);
     }
@@ -93,9 +92,9 @@ export default function RestorePanel() {
         style={{ color: "var(--yellow)" }}
       >
         <RotateCcw className="w-4 h-4" />
-        仮名化を復元
+        {t("restore.title")}
         <span className="text-xs" style={{ color: "var(--text-muted)" }}>
-          （加工後のファイルを元の値に戻す）
+          {t("restore.subtitle")}
         </span>
         <span className="ml-auto text-xs" style={{ color: "var(--text-muted)" }}>
           {open ? "▲" : "▼"}
@@ -114,7 +113,7 @@ export default function RestorePanel() {
             }}
           >
             <AlertTriangle className="w-3.5 h-3.5 inline-block mr-1 -mt-0.5" />
-            {RESTORE_NOTICE}
+            {t("restore.notice")}
           </p>
 
           <div className="flex items-center gap-3 flex-wrap">
@@ -134,22 +133,22 @@ export default function RestorePanel() {
                 style={{ borderColor: "var(--chart-grid)", color: "var(--text-muted)" }}
               >
                 <X className="w-3 h-3" />
-                クリア
+                {t("restore.clear")}
               </button>
             )}
           </div>
 
           {files.length > 0 && (
             <p className="text-xs font-mono" style={{ color: "var(--text-secondary)" }}>
-              {files.length} 件 / {formatSize(totalBytes)}
+              {t("restore.fileSummary", { n: files.length, size: formatSize(totalBytes) })}
               {tooBig && (
                 <span style={{ color: "var(--red)" }}>
-                  {" "}アップロードできるのは合計 {formatSize(maxBytes)} までです。
+                  {" "}{t("restore.tooBig", { size: formatSize(maxBytes) })}
                 </span>
               )}
               {tooMany && (
                 <span style={{ color: "var(--red)" }}>
-                  {" "}一度に復元できるのは {maxFiles} 件までです。
+                  {" "}{t("restore.tooMany", { n: maxFiles })}
                 </span>
               )}
             </p>
@@ -165,12 +164,12 @@ export default function RestorePanel() {
                 checked={noTime}
                 onChange={(e) => setNoTime(e.target.checked)}
               />
-              時刻は戻さない（識別子だけ戻す）
+              {t("restore.noTime")}
             </label>
             <button
               onClick={handleRestore}
               disabled={!canSubmit}
-              title={masked ? DOWNLOAD_DISABLED_TITLE : undefined}
+              title={masked ? t("mask.downloadDisabled") : undefined}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded border text-sm font-mono transition-all disabled:opacity-40"
               style={{
                 borderColor: "var(--yellow)",
@@ -179,20 +178,20 @@ export default function RestorePanel() {
               }}
             >
               <Upload className={`w-4 h-4 ${busy ? "animate-pulse" : ""}`} />
-              {busy ? "復元中..." : "復元してダウンロード"}
+              {busy ? t("restore.busy") : t("restore.run")}
             </button>
           </div>
 
           {masked && (
             <p className="text-xs" style={{ color: "var(--yellow)" }}>
-              {DOWNLOAD_DISABLED_TITLE}（復元後のファイルは実名を含むため）
+              {t("restore.maskedNote")}
             </p>
           )}
 
           <p className="text-xs leading-relaxed" style={{ color: "var(--text-muted)" }}>
-            {RESTORE_LIMITS_NOTICE}
-            {" "}アップロードしたファイルはサーバに保存されません（一時ディレクトリで処理して削除します）。
-            {" "}対応形式: {extensions.join(" / ")}
+            {t("restore.limitsNotice")}
+            {" "}{t("restore.notStored")}
+            {" "}{t("restore.formats", { formats: extensions.join(" / ") })}
           </p>
 
           {error && (
@@ -211,6 +210,18 @@ export default function RestorePanel() {
   );
 }
 
+/**
+ * 置換件数・残存の種類の表示名。辞書にある種類は翻訳し、無い種類（バックエンドで
+ * 増えたもの）は api.ts の日本語ラベル、それも無ければキーをそのまま出す。
+ */
+function restoreLabel(
+  t: (key: string) => string, prefix: string, kind: string, fallback: Record<string, string>,
+): string {
+  const key = `${prefix}${kind}`;
+  const label = t(key);
+  return label !== key ? label : fallback[kind] ?? kind;
+}
+
 /** 復元レポート。「戻ったつもりで戻っていない」を防ぐため、件数と残存を必ず出す。 */
 function RestoreReportView({
   report,
@@ -219,6 +230,7 @@ function RestoreReportView({
   report: RestoreReport;
   savedName: string | null;
 }) {
+  const { t } = useI18n();
   const entries = Object.entries(report.counts).sort((a, b) => b[1] - a[1]);
   return (
     <div
@@ -227,22 +239,22 @@ function RestoreReportView({
     >
       {savedName && (
         <p className="text-xs font-mono" style={{ color: "var(--green)" }}>
-          {savedName} をダウンロードしました
+          {t("restore.downloaded", { name: savedName })}
         </p>
       )}
       <div>
         <p className="text-xs font-mono mb-1" style={{ color: "var(--text-secondary)" }}>
-          置換件数
+          {t("restore.counts")}
         </p>
         {entries.length === 0 ? (
           <p className="text-xs font-mono" style={{ color: "var(--yellow)" }}>
-            置換が 1 件もありませんでした。仮名化に使ったソルトと違う可能性があります。
+            {t("restore.noReplacements")}
           </p>
         ) : (
           <ul className="text-xs font-mono grid grid-cols-2 sm:grid-cols-3 gap-x-4">
             {entries.map(([key, count]) => (
               <li key={key} style={{ color: "var(--text-secondary)" }}>
-                {RESTORE_COUNT_LABELS[key] ?? key}: {count}
+                {restoreLabel(t, "restore.count.", key, RESTORE_COUNT_LABELS)}: {count}
               </li>
             ))}
           </ul>
@@ -253,18 +265,17 @@ function RestoreReportView({
         <div>
           <p className="text-xs font-mono" style={{ color: "var(--yellow)" }}>
             <AlertTriangle className="w-3.5 h-3.5 inline-block mr-1 -mt-0.5" />
-            マッピングに無い仮名らしき文字列が {report.residual_total} 件残っています。
-            マッピングが古いか、別環境のソルトで仮名化されたファイルの可能性があります。
+            {t("restore.residual", { n: report.residual_total })}
           </p>
           <ul className="text-xs font-mono mt-1 space-y-0.5">
             {report.files.flatMap((file) =>
               file.residuals.map((group, i) => (
                 <li key={`${file.filename}-${i}`} style={{ color: "var(--text-muted)" }}>
-                  {file.filename}: {RESTORE_RESIDUAL_LABELS[group.kind] ?? group.kind}{" "}
-                  {group.count} 件
-                  {group.sheet && `（シート ${group.sheet}）`}
-                  {group.column && `（列 ${group.column}）`}
-                  {group.rows.length > 0 && `（行 ${group.rows.join(", ")}）`}
+                  {file.filename}: {restoreLabel(t, "restore.residualKind.", group.kind, RESTORE_RESIDUAL_LABELS)}{" "}
+                  {t("common.count", { n: group.count })}
+                  {group.sheet && t("restore.sheet", { sheet: group.sheet })}
+                  {group.column && t("restore.column", { column: group.column })}
+                  {group.rows.length > 0 && t("restore.rows", { rows: group.rows.join(", ") })}
                 </li>
               )),
             )}

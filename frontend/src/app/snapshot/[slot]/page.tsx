@@ -7,8 +7,6 @@ import useSWR from "swr";
 import { fetchSnapshotSites, fetchSnapshotDbs, SnapshotSite, SnapshotDbMeta } from "@/lib/api";
 import { toLocalString } from "@/lib/time";
 import { useTimezone } from "@/app/providers";
-import MaskToggle from "@/app/components/MaskToggle";
-import ThemeToggle from "@/app/components/ThemeToggle";
 import FloorMapTab from "@/app/components/FloorMapTab";
 import { useMask } from "@/app/providers";
 import { FLOOR_MAP_BLOCKED_TITLE } from "@/lib/mask";
@@ -54,8 +52,6 @@ export default function SnapshotSitePage({ params }: { params: { slot: string } 
             </p>
           </div>
         </div>
-          <MaskToggle />
-          <ThemeToggle />
       </header>
 
       {/* スナップショットバナー */}

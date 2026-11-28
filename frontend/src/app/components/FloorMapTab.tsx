@@ -17,7 +17,7 @@ import {
   SiteSimple,
 } from "@/lib/api";
 import { useMask } from "@/app/providers";
-import { FLOOR_MAP_BLOCKED_TITLE } from "@/lib/mask";
+import { useI18n } from "@/app/i18n";
 
 export interface FloorMapTabHandle {
   getRows: () => FloorMapSaveRow[] | null;
@@ -172,6 +172,7 @@ function ApMarker({ ap, map, activeBand, channelColorMap }: ApMarkerProps) {
 // ── Interference Summary ───────────────────────────────────────────────────────
 
 function InterferenceTable({ aps }: { aps: FloorAp[] }) {
+  const { t } = useI18n();
   const sections = BAND_OPTIONS.map(({ key, label, band }) => {
     const chMap = new Map<number, string[]>();
     for (const ap of aps) {
@@ -195,7 +196,7 @@ function InterferenceTable({ aps }: { aps: FloorAp[] }) {
         className="text-sm font-bold mb-3 tracking-wider uppercase"
         style={{ color: "var(--text-muted)" }}
       >
-        同一チャネル干渉サマリー
+        {t("floormap.interferenceSummary")}
       </h3>
       <div className="space-y-4">
         {sections.map(({ label, band, rows, colorMap }) => (
@@ -212,7 +213,7 @@ function InterferenceTable({ aps }: { aps: FloorAp[] }) {
                   className="border-b"
                   style={{ borderColor: "var(--border-cyan)" }}
                 >
-                  {["Channel", "AP数", "AP一覧", "干渉"].map((h) => (
+                  {["floormap.col.channel", "floormap.col.apCount", "floormap.col.apList", "floormap.col.interference"].map((k) => t(k)).map((h) => (
                     <th
                       key={h}
                       className="text-left py-1.5 px-2 font-normal"
@@ -264,7 +265,7 @@ function InterferenceTable({ aps }: { aps: FloorAp[] }) {
                             color: "var(--red)",
                           }}
                         >
-                          干渉
+                          {t("floormap.col.interference")}
                         </span>
                       ) : (
                         <span style={{ color: "var(--text-muted)" }}>-</span>
@@ -290,6 +291,7 @@ interface FloorMapTabProps {
 const FloorMapTab = forwardRef<FloorMapTabHandle, FloorMapTabProps>(
 function FloorMapTab({ snapshotSlot } = {}, ref) {
   const { masked } = useMask();
+  const { t } = useI18n();
   const [selectedSiteId, setSelectedSiteId] = useState("");
   const [selectedMapId, setSelectedMapId] = useState("");
   const [activeBandKey, setActiveBandKey] = useState<BandKey>("radio_5");
@@ -410,7 +412,7 @@ function FloorMapTab({ snapshotSlot } = {}, ref) {
         role="status"
       >
         <EyeOff className="w-4 h-4 shrink-0" />
-        <p className="text-sm">{FLOOR_MAP_BLOCKED_TITLE}</p>
+        <p className="text-sm">{t("mask.floorMapBlocked")}</p>
       </div>
     );
   }
@@ -424,7 +426,7 @@ function FloorMapTab({ snapshotSlot } = {}, ref) {
             className="block text-xs mb-1"
             style={{ color: "var(--text-muted)" }}
           >
-            サイト
+            {t("floormap.site")}
           </label>
           <select
             value={selectedSiteId}
@@ -440,7 +442,7 @@ function FloorMapTab({ snapshotSlot } = {}, ref) {
               color: "var(--text-primary)",
             }}
           >
-            <option value="">-- 選択 --</option>
+            <option value="">{t("floormap.select")}</option>
             {sites?.map((s) => (
               <option key={s.id} value={s.id}>
                 {s.name}
@@ -454,7 +456,7 @@ function FloorMapTab({ snapshotSlot } = {}, ref) {
             className="block text-xs mb-1"
             style={{ color: "var(--text-muted)" }}
           >
-            フロア / マップ
+            {t("floormap.floor")}
           </label>
           <select
             value={selectedMapId}
@@ -470,7 +472,7 @@ function FloorMapTab({ snapshotSlot } = {}, ref) {
               color: "var(--text-primary)",
             }}
           >
-            <option value="">-- 選択 --</option>
+            <option value="">{t("floormap.select")}</option>
             {maps?.map((m) => (
               <option key={m.id} value={m.id}>
                 {m.name}
@@ -485,7 +487,7 @@ function FloorMapTab({ snapshotSlot } = {}, ref) {
             className="block text-xs mb-1"
             style={{ color: "var(--text-muted)" }}
           >
-            バンド表示
+            {t("floormap.band")}
           </label>
           <div className="flex rounded overflow-hidden border" style={{ borderColor: "var(--border-cyan)" }}>
             {BAND_OPTIONS.map((opt) => (
@@ -508,7 +510,7 @@ function FloorMapTab({ snapshotSlot } = {}, ref) {
 
         {selectedSiteId && (
           <p className="text-xs self-end pb-1.5" style={{ color: "var(--text-muted)" }}>
-            {apsLoading ? "AP読み込み中..." : `マップ上: ${mapAps.length} AP`}
+            {apsLoading ? t("floormap.apsLoading") : t("floormap.onMap", { n: mapAps.length })}
           </p>
         )}
       </div>
@@ -590,7 +592,7 @@ function FloorMapTab({ snapshotSlot } = {}, ref) {
               color: "var(--text-muted)",
             }}
           >
-            <p className="text-sm">フロアマップを選択してください</p>
+            <p className="text-sm">{t("floormap.selectMap")}</p>
           </div>
         )
       )}
@@ -604,7 +606,7 @@ function FloorMapTab({ snapshotSlot } = {}, ref) {
             color: "var(--text-muted)",
           }}
         >
-          <p className="text-sm">サイトを選択してください</p>
+          <p className="text-sm">{t("floormap.selectSite")}</p>
         </div>
       )}
 

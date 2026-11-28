@@ -1,0 +1,452 @@
+"use client";
+
+import { Play, Settings, Tag as TagIcon } from "lucide-react";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import {
+  createContext, MouseEvent as ReactMouseEvent, ReactNode, useCallback, useContext, useEffect,
+  useMemo, useRef, useState,
+} from "react";
+import { useSWRConfig } from "swr";
+import { useMask } from "@/app/providers";
+import { useI18n } from "@/app/i18n";
+import { FloorMapSaveRow } from "@/lib/api";
+import { flag, registerM3e } from "@/lib/m3e";
+import {
+  HomeTab, NAV_COLLAPSED_KEY, NAV_ITEMS, NavItem, activeNavId, isNavItemEnabled,
+} from "@/lib/nav";
+import Dropdown from "./Dropdown";
+import PollNowButton from "./PollNowButton";
+import SaveNowButton from "./SaveNowButton";
+import SettingsButton from "./SettingsModal";
+import SnapshotButton from "./SnapshotModal";
+
+// ── トップページの表示切替（Site Overview / Floor Map）────────────────────────
+// 左ナビから切り替えるので、状態はシェルが持つ。トップページはこれを読むだけ。
+
+interface ShellContextValue {
+  homeTab: HomeTab;
+  setHomeTab: (tab: HomeTab) => void;
+  /** トップページの Floor Map が、Save Now 用に現在の行を取り出す関数を登録する */
+  registerFloorMapRows: (getter: (() => FloorMapSaveRow[] | null) | null) => void;
+}
+
+const ShellContext = createContext<ShellContextValue>({
+  homeTab: "overview",
+  setHomeTab: () => {},
+  registerFloorMapRows: () => {},
+});
+
+export const useShell = () => useContext(ShellContext);
+
+// ── 小さなフック ───────────────────────────────────────────────────────────────
+
+function readCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(NAV_COLLAPSED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeCollapsed(v: boolean): void {
+  try {
+    window.localStorage.setItem(NAV_COLLAPSED_KEY, v ? "1" : "0");
+  } catch {
+    // 保存できなくても折りたたみ自体は効かせる
+  }
+}
+
+/** 約 900px 未満はドロワー表示 */
+const NARROW_QUERY = "(max-width: 899px)";
+
+function useNarrow(): boolean {
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia(NARROW_QUERY);
+    const update = () => setNarrow(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
+  return narrow;
+}
+
+function useTheme(): [boolean, () => void] {
+  const [dark, setDark] = useState(true);
+  useEffect(() => {
+    let saved: string | null = null;
+    try { saved = window.localStorage.getItem("theme"); } catch { /* 既定（ダーク） */ }
+    setDark(saved !== "light");
+  }, []);
+  const toggle = useCallback(() => {
+    setDark((prev) => {
+      const next = !prev;
+      const theme = next ? "dark" : "light";
+      try { window.localStorage.setItem("theme", theme); } catch { /* 表示だけ切り替える */ }
+      document.documentElement.setAttribute("data-theme", theme);
+      return next;
+    });
+  }, []);
+  return [dark, toggle];
+}
+
+/**
+ * m3e-switch の change を拾う（React 18 はカスタム要素の onChange を配線しない）。
+ * 折りたたみ⇔展開でスイッチ要素は作り直されるので、callback ref で
+ * 要素が付くたびにリスナーを付け直す（useEffect([]) だと新しい要素に付かない）。
+ */
+function useChangeEvent(handler: () => void) {
+  const saved = useRef(handler);
+  saved.current = handler;
+  const detach = useRef<(() => void) | null>(null);
+  return useCallback((el: HTMLElement | null) => {
+    detach.current?.();
+    detach.current = null;
+    if (!el) return;
+    const listener = () => saved.current();
+    el.addEventListener("change", listener);
+    detach.current = () => el.removeEventListener("change", listener);
+  }, []);
+}
+
+// ── サイドバー下部の設定（言語 / テーマ / マスク）─────────────────────────────
+
+function SettingRow({
+  icon, label, compact, title, control, onActivate, pressed,
+}: {
+  icon: string;
+  label: string;
+  compact: boolean;
+  title: string;
+  control: ReactNode;
+  onActivate: () => void;
+  pressed: boolean;
+}) {
+  if (compact) {
+    // 折りたたみ時はアイコンボタンだけ（ラベルは title / aria-label で出す）
+    return (
+      <m3e-icon-button
+        toggle=""
+        selected={flag(pressed)}
+        title={title}
+        aria-label={title}
+        onClick={onActivate}
+        class="app-setting-iconbtn"
+      >
+        <m3e-icon name={icon} />
+      </m3e-icon-button>
+    );
+  }
+  return (
+    <div className="app-setting-row" title={title}>
+      <m3e-icon name={icon} aria-hidden="true" />
+      <span className="app-setting-label">{label}</span>
+      {control}
+    </div>
+  );
+}
+
+function SidebarSettings({ compact }: { compact: boolean }) {
+  const { t, lang, setLang } = useI18n();
+  const { masked, toggle: toggleMask } = useMask();
+  const [dark, toggleTheme] = useTheme();
+
+  const themeRef = useChangeEvent(toggleTheme);
+  const maskRef = useChangeEvent(toggleMask);
+
+  const nextLang = lang === "ja" ? "en" : "ja";
+  const langTitle = lang === "ja" ? t("shell.switchToEn") : t("shell.switchToJa");
+
+  return (
+    <div className="app-settings" role="group" aria-label={t("shell.settingsSection")}>
+      <SettingRow
+        icon="translate"
+        label={t("shell.language")}
+        compact={compact}
+        title={langTitle}
+        pressed={lang === "en"}
+        onActivate={() => setLang(nextLang)}
+        control={
+          <div className="app-lang-toggle" role="radiogroup" aria-label={t("shell.language")}>
+            {(["ja", "en"] as const).map((l) => (
+              <button
+                key={l}
+                role="radio"
+                aria-checked={lang === l}
+                onClick={() => setLang(l)}
+                className={lang === l ? "is-selected" : undefined}
+              >
+                {l === "ja" ? "JA" : "EN"}
+              </button>
+            ))}
+          </div>
+        }
+      />
+      <SettingRow
+        icon={dark ? "dark_mode" : "light_mode"}
+        label={t("shell.darkMode")}
+        compact={compact}
+        title={dark ? t("shell.toLight") : t("shell.toDark")}
+        pressed={dark}
+        onActivate={toggleTheme}
+        control={
+          <m3e-switch
+            ref={themeRef}
+            checked={flag(dark)}
+            aria-label={t("shell.darkMode")}
+          />
+        }
+      />
+      <SettingRow
+        icon={masked ? "visibility_off" : "visibility"}
+        label={t("shell.mask")}
+        compact={compact}
+        title={masked ? t("mask.disableTitle") : t("mask.enableTitle")}
+        pressed={masked}
+        onActivate={toggleMask}
+        control={
+          <m3e-switch
+            ref={maskRef}
+            checked={flag(masked)}
+            aria-label={t("shell.mask")}
+            class="app-mask-switch"
+          />
+        }
+      />
+    </div>
+  );
+}
+
+// ── ナビ ───────────────────────────────────────────────────────────────────────
+
+function NavRail({
+  compact, onNavigate,
+}: {
+  compact: boolean;
+  onNavigate: () => void;
+}) {
+  const { t } = useI18n();
+  const { masked } = useMask();
+  const pathname = usePathname();
+  const router = useRouter();
+  const { homeTab, setHomeTab } = useShell();
+  const active = activeNavId(pathname, homeTab);
+
+  const go = (item: NavItem, e: ReactMouseEvent<HTMLElement>) => {
+    // 新しいタブで開く操作（Ctrl/⌘/Shift/中クリック）はブラウザに任せる
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    e.preventDefault();
+    if (!isNavItemEnabled(item, masked)) return;
+    if (pathname === "/" && (item.id === "overview" || item.id === "floormap")) {
+      // トップページ内の切替。URL だけ合わせる（再読み込みも再マウントもしない）
+      setHomeTab(item.id);
+      window.history.replaceState(null, "", item.href);
+    } else {
+      router.push(item.href);
+    }
+    onNavigate();
+  };
+
+  return (
+    <m3e-nav-rail mode={compact ? "compact" : "expanded"} aria-label={t("nav.ariaLabel")} class="app-rail">
+      {NAV_ITEMS.map((item) => {
+        const enabled = isNavItemEnabled(item, masked);
+        const label = t(item.labelKey);
+        const reason = !enabled && item.blockedReasonKey ? t(item.blockedReasonKey) : undefined;
+        return (
+          <m3e-nav-item
+            key={item.id}
+            href={enabled ? item.href : undefined}
+            selected={flag(active === item.id)}
+            disabled-interactive={flag(!enabled)}
+            aria-disabled={enabled ? undefined : "true"}
+            title={reason ?? (compact ? label : undefined)}
+            // m3e-nav-item は href があると自前でページ遷移する（microtask を挟んでから
+            // defaultPrevented を見る）。バブリングの onClick では間に合わないので、
+            // キャプチャ段階で止めてクライアント遷移（router.push）にする
+            onClickCapture={(e) => go(item, e)}
+            data-nav-id={item.id}
+          >
+            <m3e-icon slot="icon" name={item.icon} />
+            {label}
+          </m3e-nav-item>
+        );
+      })}
+    </m3e-nav-rail>
+  );
+}
+
+// ── シェル本体 ─────────────────────────────────────────────────────────────────
+
+export default function AppShell({
+  banner, children,
+}: {
+  /** マスク中のバナー（上部バーと一緒に固定し、本文と重ならないようにする） */
+  banner?: ReactNode;
+  children: ReactNode;
+}) {
+  const { t } = useI18n();
+  const { mutate } = useSWRConfig();
+  const pathname = usePathname();
+  const narrow = useNarrow();
+  const [collapsed, setCollapsed] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [homeTab, setHomeTab] = useState<HomeTab>("overview");
+  const floorMapRows = useRef<(() => FloorMapSaveRow[] | null) | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+
+  useEffect(() => {
+    registerM3e();
+    setCollapsed(readCollapsed());
+  }, []);
+
+  // ページを移ったらドロワーは閉じる
+  useEffect(() => { setDrawerOpen(false); }, [pathname]);
+
+  // ドロワーは Esc で閉じる
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setDrawerOpen(false); };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [drawerOpen]);
+
+  const toggleCollapsed = () => {
+    setCollapsed((v) => {
+      writeCollapsed(!v);
+      return !v;
+    });
+  };
+
+  const refreshAll = async () => {
+    setRefreshing(true);
+    try {
+      // 表示中の SWR キャッシュをすべて取り直す（各ページの取得ロジックはそのまま）
+      await mutate(() => true);
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  // ドロワー表示中は常に展開型（折りたたみはデスクトップのレールだけに効かせる）
+  const compact = !narrow && collapsed;
+
+  const registerFloorMapRows = useCallback(
+    (getter: (() => FloorMapSaveRow[] | null) | null) => { floorMapRows.current = getter; },
+    [],
+  );
+  const shellValue = useMemo<ShellContextValue>(
+    () => ({ homeTab, setHomeTab, registerFloorMapRows }),
+    [homeTab, registerFloorMapRows],
+  );
+
+  return (
+    <ShellContext.Provider value={shellValue}>
+      <div className={`app-shell ${compact ? "is-compact" : ""} ${narrow ? "is-narrow" : ""}`}>
+        {narrow && drawerOpen && (
+          <div className="app-scrim" onClick={() => setDrawerOpen(false)} aria-hidden="true" />
+        )}
+        <aside
+          className={`app-sidebar ${narrow && drawerOpen ? "is-open" : ""}`}
+          aria-hidden={narrow && !drawerOpen ? true : undefined}
+          // ドロワーが閉じている間はフォーカスが入らないようにする
+          inert={narrow && !drawerOpen ? ("" as unknown as boolean) : undefined}
+        >
+          <div className="app-sidebar-head">
+            {narrow ? (
+              <m3e-icon-button
+                onClick={() => setDrawerOpen(false)}
+                aria-label={t("nav.closeDrawer")}
+                title={t("nav.closeDrawer")}
+              >
+                <m3e-icon name="close" />
+              </m3e-icon-button>
+            ) : (
+              <m3e-icon-button
+                onClick={toggleCollapsed}
+                aria-label={compact ? t("nav.expand") : t("nav.collapse")}
+                aria-expanded={!compact}
+                title={compact ? t("nav.expand") : t("nav.collapse")}
+              >
+                <m3e-icon name={compact ? "menu" : "menu_open"} />
+              </m3e-icon-button>
+            )}
+            {!compact && (
+              <Link
+                href="/"
+                className="app-brand"
+                title={t("app.subtitle")}
+                // "/" に居るとページは作り直されないので、Floor Map 表示のまま残らないよう戻す
+                onClick={() => { setHomeTab("overview"); setDrawerOpen(false); }}
+              >
+                {t("app.title")}
+              </Link>
+            )}
+          </div>
+          <NavRail compact={compact} onNavigate={() => setDrawerOpen(false)} />
+          <SidebarSettings compact={compact} />
+        </aside>
+
+        <div className="app-main">
+          <div className="app-sticky">
+            {banner}
+            <div className="app-topbar">
+              {narrow && (
+                <m3e-icon-button
+                  onClick={() => setDrawerOpen(true)}
+                  aria-label={t("nav.openDrawer")}
+                  aria-expanded={drawerOpen}
+                  title={t("nav.openDrawer")}
+                >
+                  <m3e-icon name="menu" />
+                </m3e-icon-button>
+              )}
+              {narrow && <span className="app-topbar-title">{t("app.title")}</span>}
+              <div className="app-topbar-actions">
+                <m3e-button
+                  variant="text"
+                  onClick={refreshAll}
+                  title={t("shell.refreshTitle")}
+                  class={refreshing ? "is-spinning" : undefined}
+                >
+                  <m3e-icon slot="icon" name="refresh" />
+                  {t("shell.refresh")}
+                </m3e-button>
+                <Dropdown label={t("shell.run")} icon={<Play className="w-4 h-4" />}>
+                  {() => (
+                    <>
+                      <PollNowButton asMenuItem onSuccess={() => { void mutate(() => true); }} />
+                      <SaveNowButton asMenuItem getFloorMapRows={() => floorMapRows.current?.() ?? null} />
+                      <SnapshotButton asMenuItem />
+                    </>
+                  )}
+                </Dropdown>
+                <Dropdown ariaLabel={t("shell.settings")} icon={<Settings className="w-4 h-4" />}>
+                  {(close) => (
+                    <>
+                      <SettingsButton asMenuItem />
+                      <Link
+                        href="/tags"
+                        role="menuitem"
+                        onClick={close}
+                        className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left transition-colors"
+                        style={{ color: "var(--cyan)" }}
+                        onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "var(--bg-hover)")}
+                        onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "")}
+                      >
+                        <TagIcon className="w-4 h-4" />
+                        {t("shell.tags")}
+                      </Link>
+                    </>
+                  )}
+                </Dropdown>
+              </div>
+            </div>
+          </div>
+          <div className="app-content">{children}</div>
+        </div>
+      </div>
+    </ShellContext.Provider>
+  );
+}
