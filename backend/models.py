@@ -235,6 +235,78 @@ class Credentials(Base):
     mist_api_token = Column(Text, nullable=True)
     mist_org_id = Column(Text, nullable=True)
     mist_base_url = Column(Text, nullable=True)
+    # パケットキャプチャ用（Helpdesk 権限）トークン。API では値を返さない（設定済みかどうかだけ）
+    capture_api_token = Column(Text, nullable=True)
     is_active = Column(Integer, default=0)  # 1=アクティブ環境（常に1件のみ）
     created_at = Column(DateTime, default=func.now())
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now())
+
+
+# ---------------------------------------------------------------------------
+# 5GHz パケットキャプチャ（pcap）
+# ---------------------------------------------------------------------------
+
+
+class PcapRun(Base):
+    __tablename__ = "pcap_runs"
+
+    id = Column(String, primary_key=True)  # uuid hex
+    site_id = Column(String, index=True)
+    credential_id = Column(Integer, nullable=True)
+    requested_ap_macs = Column(Text, nullable=True)  # JSON（null = サイト全 AP）
+    seconds = Column(Integer)
+    status = Column(String, index=True)  # queued/running/completed/failed/cancelled/interrupted
+    abort_reason = Column(Text, nullable=True)
+    groups_total = Column(Integer, default=0)
+    groups_done = Column(Integer, default=0)
+    estimate_seconds = Column(Integer, nullable=True)
+    active_capture_id = Column(String, nullable=True)  # 実行中の Mist capture id（後始末用）
+    radios_json = Column(Text, nullable=True)  # グループ分けに使った無線の一覧
+    criteria_json = Column(Text, nullable=True)  # 判定に使った条件
+    created_at = Column(DateTime, default=func.now())
+    started_at = Column(DateTime, nullable=True)
+    finished_at = Column(DateTime, nullable=True)
+
+
+class PcapGroup(Base):
+    __tablename__ = "pcap_groups"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    run_id = Column(String, index=True)
+    group_index = Column(Integer)
+    ap_macs = Column(Text)  # JSON
+    capture_id = Column(String, nullable=True)
+    status = Column(String)  # pending/capturing/fetching/done/not_measured/skipped
+    num_packets = Column(Integer, nullable=True)
+    file_name = Column(String, nullable=True)
+    file_bytes = Column(Integer, nullable=True)
+    invalid_aps = Column(Text, nullable=True)  # JSON（Mist の invalid_aps）
+    accepted_ap_macs = Column(Text, nullable=True)  # JSON
+    unattributed = Column(Text, nullable=True)  # JSON
+    error = Column(Text, nullable=True)
+
+
+class PcapRadioCount(Base):
+    __tablename__ = "pcap_radio_counts"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    run_id = Column(String, index=True)
+    group_index = Column(Integer)
+    ap_mac = Column(String)
+    ap_name = Column(String, nullable=True)
+    model = Column(String, nullable=True)
+    radio = Column(String)
+    role = Column(String)
+    channel = Column(Integer, nullable=True)
+    bandwidth = Column(Integer, nullable=True)
+    total = Column(Integer, default=0)
+    tx = Column(Integer, default=0)
+    rx = Column(Integer, default=0)
+    breakdown = Column(Text, nullable=True)  # JSON
+    retry = Column(Integer, default=0)
+    retry_rate = Column(Float, default=0.0)
+    attribution = Column(Text, nullable=True)  # JSON
+    heard_by = Column(Text, nullable=True)  # JSON
+    listeners = Column(Text, nullable=True)  # JSON
+    verdict = Column(String)
+    verdict_reason = Column(Text, nullable=True)

@@ -12,7 +12,7 @@ load_dotenv()
 
 from database import Base, SessionLocal, engine, migrate_db
 from models import AppSettings, Credentials
-from routers import aps, clients, credentials, floor_map, floorpeak, hangap, insights, logs, poll, pseudonymize, radio, report, rrm, settings, sites, sle, snapshot_db, snapshots, tags
+from routers import aps, clients, credentials, floor_map, floorpeak, hangap, insights, logs, pcap, poll, pseudonymize, radio, report, rrm, settings, sites, sle, snapshot_db, snapshots, tags
 import scheduler as sched_module
 from scheduler import (
     poll_all_sites, poll_clients, prune_old_metrics,
@@ -136,6 +136,10 @@ async def lifespan(app: FastAPI):
     # RRM 隣接はクラウド側が毎晩 1 回更新するだけなので日次取得で足りる
     scheduler.add_job(save_rf_neighbors_daily, "cron", hour=4, minute=30,
                       id="rf_neighbors_daily", misfire_grace_time=3600)
+    # パケットキャプチャ: 前回プロセスの後始末（自分の capture id だけ止める）とローテート
+    import threading
+    threading.Thread(target=pcap.startup_cleanup, daemon=True, name="pcap-startup").start()
+    scheduler.add_job(pcap.store.rotate, "cron", hour=4, minute=45, id="pcap_rotate", misfire_grace_time=3600)
     scheduler.start()
     yield
     scheduler.shutdown()
@@ -177,6 +181,7 @@ app.include_router(floorpeak.router)
 app.include_router(rrm.router)
 app.include_router(report.router)
 app.include_router(pseudonymize.router)
+app.include_router(pcap.router)
 
 
 @app.get("/health")

@@ -1,0 +1,379 @@
+"""グループごとのキャプチャ実行。
+
+1 回のキャプチャ: GET で空を確認 → POST（aps=グループ, duration=60）→ 指定秒数待つ
+→ finally で DELETE → GET で停止を確認 → （別スレッドで）一覧で pcap_url を待ってダウンロード・解析。
+
+- 前のグループのダウンロード・解析は、次のグループのキャプチャ中に行う
+- 他の人のキャプチャ（事前の GET で動いている／400 Recording already in progress）は止めない
+- 起動した capture id は DB に保存し、アプリ再起動時に自分の id だけを止める（cleanup_interrupted）
+"""
+from __future__ import annotations
+
+import logging
+import os
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable, Optional
+
+from . import analysis, store
+from .grouping import Group
+from .mist_api import NETWORK_ERROR, MistCaptureApi, is_running
+from .parser import ParseStats, parse_file
+from .radios import norm_mac, radios_from_ap_stats
+
+logger = logging.getLogger(__name__)
+
+#: Mist は 60 未満の duration を 600 に置き換える。60 を送り、指定秒数で DELETE する
+CAPTURE_DURATION = 60
+URL_WAIT_SECONDS = 90
+URL_POLL_SECONDS = 5
+#: POST の結果が分からない（通信エラー）とき、状態の timestamp がこの秒数以内なら自分のものとみなす
+OWNERSHIP_WINDOW_SECONDS = 30
+
+ABORT_BUSY = "another capture is already running on this site (not stopped)"
+ABORT_FORBIDDEN = "capture token is not permitted (HTTP 403)"
+
+
+class Abort(Exception):
+    pass
+
+
+@dataclass
+class GroupState:
+    group: Group
+    capture_id: Optional[str] = None
+    invalid_count: int = 0
+    counts: Optional[analysis.GroupCounts] = None
+    accepted: set[str] = field(default_factory=set)
+    changed: set[str] = field(default_factory=set)
+    error: Optional[str] = None
+    #: キャンセルで待ちを打ち切った（計測窓が短いので集計しない）
+    truncated: bool = False
+
+
+def capture_body(group: Group) -> dict[str, Any]:
+    return {
+        "type": "radiotap", "band": "5", "num_packets": 0,
+        "duration": CAPTURE_DURATION, "format": "pcap",
+        "aps": {mac: {"band": "5"} for mac in group.ap_macs},
+    }
+
+
+class CaptureRunner:
+    def __init__(
+        self,
+        api: MistCaptureApi,
+        run_id: str,
+        site_id: str,
+        groups: list[Group],
+        seconds: int,
+        pcap_dir: Optional[str] = None,
+        sleep: Callable[[float], None] = time.sleep,
+        url_wait_seconds: float = URL_WAIT_SECONDS,
+        url_poll_seconds: float = URL_POLL_SECONDS,
+    ):
+        self.api = api
+        self.run_id = run_id
+        self.site_id = site_id
+        self.groups = groups
+        self.seconds = seconds
+        self.pcap_dir = pcap_dir or store.PCAP_DIR
+        self.sleep = sleep
+        self.url_wait_seconds = url_wait_seconds
+        self.url_poll_seconds = url_poll_seconds
+        self.cancel_event = threading.Event()
+        self.states = [GroupState(g) for g in groups]
+        self._done_lock = threading.Lock()
+        self._done = 0
+
+    # ------------------------------------------------------------------
+    def cancel(self) -> None:
+        self.cancel_event.set()
+
+    def _mark_done(self) -> None:
+        with self._done_lock:
+            self._done += 1
+            store.update_run(self.run_id, groups_done=self._done)
+
+    # ------------------------------------------------------------------
+    def _looks_ours(self, body: Any, group: Group, post_wall: float) -> bool:
+        if not is_running(body):
+            return False
+        aps = sorted(norm_mac(str(m)) for m in (body.get("aps") or []))
+        if aps != sorted(group.ap_macs):
+            return False
+        try:
+            ts = float(body.get("timestamp"))
+        except (TypeError, ValueError):
+            return True  # timestamp が無い: 同じ AP 集合で動いていれば自分のものとみなす
+        if ts > 1e12:
+            ts /= 1000.0  # ミリ秒
+        return ts >= post_wall - OWNERSHIP_WINDOW_SECONDS
+
+    def capture_group(self, st: GroupState) -> None:
+        """1 グループのキャプチャ。Abort を投げたら run 全体を中止する。"""
+        g = st.group
+        pre = self.api.capture_status(self.site_id)
+        if pre.code == 403:
+            raise Abort(ABORT_FORBIDDEN)
+        if pre.code != 200:
+            raise Abort(f"capture status check failed (HTTP {pre.code} {pre.error})".strip())
+        if is_running(pre.body):
+            raise Abort(ABORT_BUSY)
+
+        store.update_group(self.run_id, g.index, status="capturing")
+        started = False
+        uncertain = False
+        post_wall = time.time()
+        try:
+            r = self.api.capture_start(self.site_id, capture_body(g))
+            if r.code == 200 and isinstance(r.body, dict) and r.body.get("id"):
+                started = True
+                st.capture_id = str(r.body.get("id") or "") or None
+                inv = r.body.get("invalid_aps") or {}
+                st.invalid_count = sum(int(v) for v in inv.values() if isinstance(v, (int, float))) \
+                    if isinstance(inv, dict) else 0
+                store.update_run(self.run_id, active_capture_id=st.capture_id)
+                store.update_group(self.run_id, g.index, capture_id=st.capture_id,
+                                   invalid_aps=store.dumps(inv))
+                st.truncated = self.cancel_event.wait(self.seconds)
+            elif r.code == 400 and "already in progress" in str(r.body).lower():
+                raise Abort(ABORT_BUSY)
+            elif r.code == 403:
+                raise Abort(ABORT_FORBIDDEN)
+            elif r.code == NETWORK_ERROR or r.code >= 500 or r.code == 200:
+                # 起動したかどうか分からない（通信エラー・5xx・200 だが id が無い）。所有を確かめてから止める
+                uncertain = True
+                raise Abort(f"capture start failed (HTTP {r.code} {r.error or ''})".strip())
+            else:
+                raise Abort(f"capture start failed (HTTP {r.code})")
+        except Abort:
+            raise
+        except BaseException:
+            uncertain = uncertain or not started
+            raise
+        finally:
+            self._stop_if_ours(st, started, uncertain, post_wall)
+
+    def _stop_if_ours(self, st: GroupState, started: bool, uncertain: bool, post_wall: float) -> None:
+        """自分のキャプチャを止め、GET で停止を確かめる。
+
+        停止を確かめられなかったときは active_capture_id を残す（アプリ起動時の cleanup で再試行する）。
+        """
+        g = st.group
+        confirmed = not started and not uncertain
+        try:
+            if not started and uncertain:
+                s = self.api.capture_status(self.site_id)
+                for _ in range(2):
+                    if s.code == 200:
+                        break
+                    self.sleep(2)
+                    s = self.api.capture_status(self.site_id)
+                if s.code == 200:
+                    started = self._looks_ours(s.body, g, post_wall)
+                    confirmed = not started
+                    if started and isinstance(s.body, dict) and s.body.get("id"):
+                        st.capture_id = str(s.body["id"])
+                        store.update_run(self.run_id, active_capture_id=st.capture_id)
+            if started:
+                # DELETE はサイト単位で ID を指定できない。毎回 GET で「動いているのが自分の id」と
+                # 確かめてから送る（他人のキャプチャを止めない）
+                for attempt in range(4):
+                    cur = self.api.capture_status(self.site_id)
+                    if cur.code != 200:
+                        logger.warning(f"pcap: stop check failed (GET {cur.code}); not sending DELETE")
+                        break
+                    if not is_running(cur.body):
+                        confirmed = True
+                        break
+                    if not st.capture_id or str(cur.body.get("id") or "") != st.capture_id:
+                        # 自分のは止まり、別のキャプチャが動いている（または自分の id が分からない）
+                        confirmed = bool(st.capture_id)
+                        break
+                    if attempt == 3:
+                        break
+                    if time.time() - post_wall > CAPTURE_DURATION - 5:
+                        # まもなく Mist 側で自動停止する。GET と DELETE の間に他人が起動する競合を避けて送らない
+                        # （停止は確かめていないので id は残し、起動時の cleanup に任せる）
+                        break
+                    d = self.api.capture_stop(self.site_id)
+                    if d.code != 200:
+                        logger.warning(f"pcap: stop attempt {attempt + 1} failed (DELETE {d.code})")
+                        self.sleep(1)
+        finally:
+            if confirmed:
+                store.update_run(self.run_id, active_capture_id=None)
+            elif not st.capture_id:
+                logger.warning("pcap: capture start result unknown and ownership could not be checked; "
+                               "Mist stops it after the 60 s duration")
+            else:
+                logger.warning("pcap: capture stop could not be confirmed; keeping capture id for cleanup at next start")
+
+    # ------------------------------------------------------------------
+    def fetch_and_count(self, st: GroupState) -> None:
+        """一覧で pcap_url を待ち、ダウンロードして集計する。失敗したらそのグループを未計測にする。"""
+        g = st.group
+        store.update_group(self.run_id, g.index, status="fetching")
+        try:
+            url = None
+            entry: dict[str, Any] = {}
+            waited = 0.0
+            while waited <= self.url_wait_seconds:
+                r = self.api.list_pcaps(self.site_id)
+                if r.code == 200 and isinstance(r.body, dict):
+                    for e in r.body.get("results") or []:
+                        if e.get("id") == st.capture_id and e.get("pcap_url"):
+                            url, entry = e["pcap_url"], e
+                            break
+                if url:
+                    break
+                self.sleep(self.url_poll_seconds)
+                waited += self.url_poll_seconds
+            if not url:
+                raise RuntimeError("pcap_url did not appear in time")
+            listed = {norm_mac(str(m)) for m in (entry.get("aps") or [])}
+            st.accepted = (listed & set(g.ap_macs)) if st.invalid_count else set(g.ap_macs)
+            path = store.capture_path(self.site_id, self.run_id, st.capture_id or "", self.pcap_dir)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            size = self.api.download(url, path)
+            pstats = ParseStats()
+            counts = analysis.count_group(parse_file(path, pstats), g.radios)
+            if pstats.errors:
+                raise RuntimeError(f"pcapng parse error: {pstats.errors[0]}")
+            if pstats.packets == 0:
+                # 空のファイルを計測済みにすると、聞き手として他グループの dead 判定を誤らせる
+                raise RuntimeError("capture file contains no packets")
+            st.counts = counts
+            st.changed = self._changed_radios(g)
+            store.update_group(
+                self.run_id, g.index, status="done", num_packets=st.counts.packets,
+                file_name=os.path.basename(path), file_bytes=size,
+                accepted_ap_macs=store.dumps(sorted(st.accepted)),
+                unattributed=store.dumps({**dict(st.counts.unattributed), "parse_errors": pstats.errors[:5]}),
+            )
+        except Exception as e:  # noqa: BLE001 - 失敗はグループの未計測として記録する
+            st.counts = None
+            st.error = str(e) if isinstance(e, (RuntimeError, ValueError)) else type(e).__name__
+            logger.warning(f"pcap: group {g.index} not measured: {st.error}")
+            store.update_group(self.run_id, g.index, status="not_measured", error=st.error)
+        finally:
+            self._mark_done()
+
+    def _changed_radios(self, g: Group) -> set[str]:
+        r = self.api.ap_stats(self.site_id)
+        if r.code != 200 or not isinstance(r.body, list):
+            # チャネルを確かめられない。変わっていないとは言えないので判定不可にする
+            logger.warning(f"pcap: channel re-check failed (HTTP {r.code}); radios of group {g.index} set to unknown")
+            return {rad.key for rad in g.radios}
+        now = {x.key: x for x in radios_from_ap_stats(r.body, set(g.ap_macs))}
+        changed = set()
+        for rad in g.radios:
+            cur = now.get(rad.key)
+            if cur is None or cur.channel != rad.channel or cur.bandwidth != rad.bandwidth:
+                changed.add(rad.key)
+        return changed
+
+    # ------------------------------------------------------------------
+    def run(self) -> list[dict[str, Any]]:
+        store.update_run(self.run_id, status="running", started_at=store.now_utc())
+        fetchers: list[threading.Thread] = []
+        status, reason = "completed", None
+        try:
+            for st in self.states:
+                if self.cancel_event.is_set():
+                    status, reason = "cancelled", "cancelled by user"
+                    break
+                self.capture_group(st)
+                if st.truncated:
+                    st.error = "capture cut short by cancel (not counted)"
+                    store.update_group(self.run_id, st.group.index, status="skipped", error=st.error)
+                    self._mark_done()
+                elif st.capture_id:
+                    t = threading.Thread(target=self.fetch_and_count, args=(st,), daemon=True,
+                                         name=f"pcap-fetch-{self.run_id[:8]}-{st.group.index}")
+                    t.start()
+                    fetchers.append(t)
+                else:
+                    st.error = "no capture id returned"
+                    store.update_group(self.run_id, st.group.index, status="not_measured", error=st.error)
+                    self._mark_done()
+                if self.cancel_event.is_set():
+                    status, reason = "cancelled", "cancelled by user"
+                    break
+        except Abort as e:
+            status, reason = "failed", str(e)
+        except Exception as e:  # noqa: BLE001
+            status, reason = "failed", f"unexpected error: {type(e).__name__}"
+            logger.exception("pcap: run failed")
+        finally:
+            for t in fetchers:
+                t.join()
+        fetched = {int(t.name.rsplit("-", 1)[1]) for t in fetchers}
+        for st in self.states:
+            # fetch を起動していないグループ（中止・未着手）を未計測／スキップにする
+            if st.group.index not in fetched and st.counts is None and st.error is None:
+                store.update_group(self.run_id, st.group.index,
+                                   status="skipped" if status == "cancelled" else "not_measured",
+                                   error=reason)
+        rows = analysis.judge(
+            [analysis.GroupInput(st.group.index, st.group.radios, st.counts, st.accepted) for st in self.states],
+            set().union(*(st.changed for st in self.states)) if self.states else set(),
+        )
+        store.save_rows(self.run_id, rows)
+        # active_capture_id は _stop_if_ours が停止を確かめたときだけ消す（ここでは触らない）
+        store.update_run(self.run_id, status=status, abort_reason=reason, finished_at=store.now_utc())
+        return rows
+
+
+def cleanup_interrupted(api_factory: Callable[[Any], Optional[MistCaptureApi]]) -> int:
+    """アプリ起動時: 前回のプロセスで実行中のまま残った run を片付ける。
+
+    保存された capture id が Mist 上でまだ動いていれば DELETE する（他人の id は止めない）。
+    """
+    from models import PcapRun
+    db = store.session()
+    try:
+        rows = db.query(PcapRun).filter(
+            PcapRun.status.in_(store.ACTIVE_STATUSES) | PcapRun.active_capture_id.isnot(None)
+        ).all()
+        items = [(r.id, r.site_id, r.active_capture_id, r.credential_id) for r in rows]
+    finally:
+        db.close()
+    stopped = 0
+    db = store.session()
+    try:
+        active = {r.id for r in db.query(PcapRun).filter(PcapRun.status.in_(store.ACTIVE_STATUSES)).all()}
+    finally:
+        db.close()
+    for run_id, site_id, cap_id, cred_id in items:
+        reason = "interrupted by application restart"
+        keep_id = None
+        if cap_id:
+            try:
+                api = api_factory(cred_id)
+            except Exception:  # noqa: BLE001
+                api = None
+            if api is None:
+                keep_id = cap_id  # トークンを再設定した後の起動で再試行する
+                reason += "; capture token unavailable, could not verify the Mist capture"
+            else:
+                s = api.capture_status(site_id)
+                if s.code != 200:
+                    keep_id = cap_id  # 状態を確かめられない。次回起動で再試行する
+                    reason += f"; could not check the Mist capture (HTTP {s.code})"
+                elif is_running(s.body) and str(s.body.get("id")) == cap_id:
+                    d = api.capture_stop(site_id)
+                    if d.code == 200:
+                        stopped += 1
+                        reason += "; stopped own capture"
+                    else:
+                        keep_id = cap_id
+                        reason += f"; stop of own capture failed (HTTP {d.code})"
+        if run_id in active:
+            store.update_run(run_id, status="interrupted", abort_reason=reason,
+                             finished_at=store.now_utc(), active_capture_id=keep_id)
+        else:
+            store.update_run(run_id, active_capture_id=keep_id)
+    return stopped

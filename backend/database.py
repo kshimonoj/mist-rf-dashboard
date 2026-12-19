@@ -158,6 +158,7 @@ def migrate_db():
                 ("mist_api_token", "TEXT"),
                 ("mist_org_id", "TEXT"),
                 ("mist_base_url", "TEXT"),
+                ("capture_api_token", "TEXT"),
                 ("is_active", "INTEGER DEFAULT 0"),
                 ("created_at", "DATETIME"),
                 ("updated_at", "DATETIME"),
