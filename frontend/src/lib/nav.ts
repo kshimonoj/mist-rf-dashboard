@@ -1,7 +1,7 @@
 /**
  * 左サイドナビのデスティネーション定義（純データ）。
  *
- * 8 個（> 7）あるので、既定は展開型のレール（ラベル付き）。Site Overview と Floor Map は
+ * 9 個（> 7）あるので、既定は展開型のレール（ラベル付き）。Site Overview と Floor Map は
  * どちらもトップページ（"/"）の中の表示切替で、Floor Map だけ `?tab=floormap` を付ける。
  *
  * マスク ON 中に選べない項目（`maskBlocked`）:
@@ -19,6 +19,7 @@ export type NavId =
   | "hangap"
   | "floorpeak"
   | "rrm"
+  | "pcap"
   | "report";
 
 export interface NavItem {
@@ -45,6 +46,8 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { id: "hangap", href: "/hangap", labelKey: "nav.hangap", icon: "wifi_off", maskBlocked: false },
   { id: "floorpeak", href: "/floorpeak", labelKey: "nav.floorpeak", icon: "bar_chart", maskBlocked: false },
   { id: "rrm", href: "/rrm", labelKey: "nav.rrm", icon: "cell_tower", maskBlocked: false },
+  // マスク ON でも選べる（AP 名・MAC・サイト名は仮名で表示し、pcapng のダウンロードだけ無効にする）
+  { id: "pcap", href: "/pcap", labelKey: "nav.pcap", icon: "radar", maskBlocked: false },
   {
     id: "report", href: "/report", labelKey: "nav.report", icon: "description",
     maskBlocked: true, blockedReasonKey: "mask.reportBlocked",

@@ -300,3 +300,19 @@ def test_uncertain_start_found_running_is_stopped_and_group_closed(pcap_db, tmp_
     row = run_row(pcap_db, rid)
     assert row["status"] == "failed" and row["active_capture_id"] is None
     assert {s for s, _e in group_rows(pcap_db, rid).values()} == {"not_measured"}
+
+
+def test_cancel_after_captures_keeps_results_with_reason(pcap_db, tmp_path):
+    """最後のグループの取得・解析中に届いたキャンセルは、結果を残しつつ理由を記録する。"""
+    from pcap.runner import CANCEL_AFTER_CAPTURE
+    api, _g, rid, r = setup(pcap_db, tmp_path)
+
+    def on_list():
+        # すべてのグループを起動して止め終わった後（取得待ち）にだけキャンセルする
+        if api.count("POST") == len(r.states) and api.count("DELETE") == len(r.states):
+            r.cancel()
+    api.list_hook = on_list
+    rows = r.run()
+    row = run_row(pcap_db, rid)
+    assert row["status"] == "completed" and row["abort_reason"] == CANCEL_AFTER_CAPTURE
+    assert rows and api.running is None

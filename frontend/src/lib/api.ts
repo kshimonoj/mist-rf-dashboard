@@ -1,4 +1,5 @@
 import { maskMessage, maskResponse } from "./mask";
+import { settingsKeyHeaders } from "./settingsKey";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8008";
 
@@ -14,6 +15,16 @@ async function maskedJson<T>(res: Response): Promise<T> {
 /** エラー本文（detail）も画面に出るのでマスク対象にする */
 function maskedDetail(detail: string | undefined): string | undefined {
   return detail === undefined ? undefined : maskMessage(detail);
+}
+
+/** HTTP ステータスを持つエラー（401 / 403 を画面で言い分けるため） */
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
 }
 
 async function apiFetch<T>(path: string): Promise<T> {
@@ -697,8 +708,11 @@ async function credentialsRequest<T>(
   body?: unknown,
   settingsKey?: string
 ): Promise<T> {
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (settingsKey) headers["X-Settings-Key"] = settingsKey;
+  // 画面の入力欄が空なら、サイドバーで入力した設定キー（sessionStorage）を使う
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...settingsKeyHeaders(settingsKey || undefined),
+  };
   const res = await fetch(`${API_BASE}${path}`, {
     method,
     headers,
@@ -707,7 +721,7 @@ async function credentialsRequest<T>(
   if (!res.ok) {
     let detail: string | undefined;
     try { detail = maskedDetail((await res.json()).detail); } catch { /* ignore */ }
-    throw new Error(detail ?? `Credentials error ${res.status}`);
+    throw new ApiError(detail ?? `Credentials error ${res.status}`, res.status);
   }
   return maskedJson(res);
 }
@@ -1911,3 +1925,181 @@ export async function deleteReportJob(jobId: string): Promise<void> {
 
 export const getReportDownloadUrl = (jobId: string) =>
   `${API_BASE}/api/report/jobs/${jobId}/download`;
+
+// ── 5GHz packet capture (/api/pcap) ───────────────────────────────────────────
+//
+// 書き込み系（起動・キャンセル・削除・トークン登録／削除）は X-Settings-Key を付ける
+// （lib/pcap.ts の SETTINGS_KEY_ENDPOINTS と一致させる）。SETTINGS_SECRET 未設定なら 403、値違いは 401。
+
+export type PcapVerdictValue = "ok" | "suspect" | "dead" | "unknown" | "not_measured" | "excluded";
+
+export interface PcapCaptureTokenStatus {
+  configured: boolean;
+  environment: string | null;
+}
+
+export interface PcapGroupInfo {
+  index: number;
+  ap_macs: string[];
+  capture_id: string | null;
+  status: string;
+  num_packets: number | null;
+  file_bytes: number | null;
+  invalid_aps: Record<string, number> | null;
+  accepted_ap_macs: string[] | null;
+  error: string | null;
+}
+
+export interface PcapRunInfo {
+  run_id: string;
+  site_id: string;
+  status: string;
+  abort_reason: string | null;
+  seconds: number;
+  groups_total: number;
+  groups_done: number;
+  estimate_seconds: number | null;
+  requested_ap_macs: string[] | null;
+  created_at: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  groups?: PcapGroupInfo[];
+}
+
+export interface PcapHeard {
+  ap_mac: string;
+  ap_name: string | null;
+  radio: string;
+  channel: number | null;
+  group: number;
+}
+
+export interface PcapResultRow {
+  group: number;
+  ap_mac: string;
+  ap_name: string | null;
+  model: string | null;
+  radio: string;
+  role: string;
+  channel: number | null;
+  bandwidth: number | null;
+  total: number;
+  tx: number;
+  rx: number;
+  breakdown: Record<string, number>;
+  retry: number;
+  retry_rate: number;
+  attribution: Record<string, number>;
+  heard_by: PcapHeard[];
+  listeners: PcapHeard[];
+  verdict: PcapVerdictValue;
+  verdict_reason: string | null;
+}
+
+export interface PcapResult {
+  run_id: string;
+  status: string;
+  seconds: number;
+  criteria: Record<string, unknown>;
+  items: PcapResultRow[];
+}
+
+export interface PcapStartResult {
+  run_id: string;
+  status: string;
+  groups_total: number;
+  estimate_seconds: number;
+  [key: string]: unknown;
+}
+
+export interface PcapCandidateItem {
+  ap_mac: string;
+  ap_name: string | null;
+  verdict: "candidate" | "not_candidate" | "unknown";
+  collected_buckets: number;
+  total_buckets: number;
+  max_clients_5g: number | null;
+}
+
+export interface PcapCandidates {
+  site_id: string;
+  from: string;
+  to: string;
+  bucket_minutes: number;
+  total_buckets: number;
+  items: PcapCandidateItem[];
+}
+
+async function pcapError(res: Response): Promise<ApiError> {
+  let detail: string | undefined;
+  try {
+    const body = await res.json();
+    detail = typeof body?.detail === "string" ? maskedDetail(body.detail) : undefined;
+  } catch { /* ignore */ }
+  return new ApiError(detail ?? `Packet capture API error ${res.status}`, res.status);
+}
+
+async function pcapWrite<T>(path: string, method: string, body?: unknown): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    method,
+    headers: { "Content-Type": "application/json", ...settingsKeyHeaders() },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+  if (!res.ok) throw await pcapError(res);
+  return maskedJson<T>(res);
+}
+
+async function pcapRead<T>(path: string): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`);
+  if (!res.ok) throw await pcapError(res);
+  return maskedJson<T>(res);
+}
+
+export const fetchPcapCaptureToken = () => pcapRead<PcapCaptureTokenStatus>("/api/pcap/capture-token");
+
+export const setPcapCaptureToken = (token: string) =>
+  pcapWrite<PcapCaptureTokenStatus>("/api/pcap/capture-token", "PUT", { token });
+
+export const deletePcapCaptureToken = () =>
+  pcapWrite<PcapCaptureTokenStatus>("/api/pcap/capture-token", "DELETE");
+
+/**
+ * キャプチャを開始する。ap_macs には **実際の MAC**（マスク前の値）を渡すこと。
+ * マスク ON の画面に出ている MAC は仮名なので、候補の MAC は fetchPcapCandidates の realMacs を使う。
+ */
+export const startPcapRun = (body: { site_id: string; seconds?: number; ap_macs?: string[] }) =>
+  pcapWrite<PcapStartResult>("/api/pcap/runs", "POST", body);
+
+export const cancelPcapRun = (runId: string) =>
+  pcapWrite<{ run_id: string; cancelling: boolean }>(`/api/pcap/runs/${encodeURIComponent(runId)}/cancel`, "POST");
+
+export const deletePcapRun = (runId: string) =>
+  pcapWrite<{ run_id: string; deleted: boolean }>(`/api/pcap/runs/${encodeURIComponent(runId)}`, "DELETE");
+
+export const fetchPcapRuns = () => pcapRead<{ items: PcapRunInfo[] }>("/api/pcap/runs");
+
+export const fetchPcapRun = (runId: string) =>
+  pcapRead<PcapRunInfo>(`/api/pcap/runs/${encodeURIComponent(runId)}`);
+
+export const fetchPcapResult = (runId: string, includeExcluded: boolean) =>
+  pcapRead<PcapResult>(
+    `/api/pcap/runs/${encodeURIComponent(runId)}/result?include_excluded=${includeExcluded ? "true" : "false"}`
+  );
+
+export const getPcapFileUrl = (runId: string, captureId: string) =>
+  `${API_BASE}/api/pcap/runs/${encodeURIComponent(runId)}/files/${encodeURIComponent(captureId)}`;
+
+/**
+ * 要件2の候補。表示用（マスク済み）と、キャプチャ開始に使う実際の MAC（同じ並び）を返す。
+ * realMacs は画面に出さないこと（マスク ON でも実 MAC が要るのは POST の本文だけ）。
+ */
+export async function fetchPcapCandidates(
+  siteId: string, fromIso: string, toIso: string
+): Promise<{ data: PcapCandidates; realMacs: string[] }> {
+  const q = new URLSearchParams({ site_id: siteId, from: fromIso, to: toIso });
+  const res = await fetch(`${API_BASE}/api/pcap/candidates?${q.toString()}`);
+  if (!res.ok) throw await pcapError(res);
+  const raw = (await res.json()) as PcapCandidates;
+  const realMacs = raw.items.map((x) => x.ap_mac);
+  return { data: maskResponse(raw), realMacs };
+}

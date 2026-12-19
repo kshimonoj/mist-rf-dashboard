@@ -14,6 +14,9 @@ import { FloorMapSaveRow } from "@/lib/api";
 import { flag, registerM3e } from "@/lib/m3e";
 import { createRebindingRef } from "@/lib/rebindListener";
 import {
+  getSettingsKey, maskedSettingsKey, setSettingsKey, SETTINGS_KEY_EVENT,
+} from "@/lib/settingsKey";
+import {
   HomeTab, NAV_COLLAPSED_KEY, NAV_ITEMS, NavItem, activeNavId, isNavItemEnabled,
 } from "@/lib/nav";
 import Dropdown from "./Dropdown";
@@ -142,7 +145,89 @@ function SettingRow({
   );
 }
 
-function SidebarSettings({ compact }: { compact: boolean }) {
+/**
+ * 設定キー（X-Settings-Key）。値は sessionStorage に保存し（lib/settingsKey.ts）、画面には伏せ字で出す。
+ * 書き込み系 API（パケットキャプチャ・環境の追加／切替など）はこの値を付けて送る。
+ */
+function SettingsKeyRow({ compact, onExpand }: { compact: boolean; onExpand: () => void }) {
+  const { t } = useI18n();
+  const [stored, setStored] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+
+  useEffect(() => {
+    const update = () => setStored(getSettingsKey());
+    update();
+    window.addEventListener(SETTINGS_KEY_EVENT, update);
+    return () => window.removeEventListener(SETTINGS_KEY_EVENT, update);
+  }, []);
+
+  const save = () => {
+    setSettingsKey(draft);
+    setDraft("");
+    setEditing(false);
+  };
+  const clear = () => {
+    setSettingsKey("");
+    setDraft("");
+    setEditing(false);
+  };
+  const status = stored ? `${t("settingsKey.set")} ${maskedSettingsKey(stored)}` : t("settingsKey.unset");
+  const title = `${t("settingsKey.label")}: ${status}`;
+
+  if (compact) {
+    // 折りたたみ時は入力欄を出せないので、押したらレールを展開して入力欄を開く
+    return (
+      <m3e-icon-button
+        title={title}
+        aria-label={title}
+        onClick={() => { onExpand(); setEditing(true); }}
+        class="app-setting-iconbtn"
+      >
+        <m3e-icon name="key" />
+      </m3e-icon-button>
+    );
+  }
+  return (
+    <div className="app-settings-key">
+      <div className="app-setting-row" title={t("settingsKey.help")}>
+        <m3e-icon name="key" aria-hidden="true" />
+        <span className="app-setting-label">
+          {t("settingsKey.label")}
+          <span className="app-settings-key-status">{status}</span>
+        </span>
+        <button className="app-settings-key-btn" onClick={() => setEditing((v) => !v)} aria-expanded={editing}>
+          {editing ? t("settingsKey.close") : stored ? t("settingsKey.change") : t("settingsKey.enter")}
+        </button>
+      </div>
+      {editing && (
+        <form
+          className="app-settings-key-form"
+          onSubmit={(e) => { e.preventDefault(); save(); }}
+        >
+          <input
+            type="password"
+            autoComplete="off"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder={t("settingsKey.placeholder")}
+            aria-label={t("settingsKey.label")}
+          />
+          <button type="submit" className="app-settings-key-btn" disabled={!draft.trim()}>
+            {t("settingsKey.save")}
+          </button>
+          {stored && (
+            <button type="button" className="app-settings-key-btn" onClick={clear}>
+              {t("settingsKey.clear")}
+            </button>
+          )}
+        </form>
+      )}
+    </div>
+  );
+}
+
+function SidebarSettings({ compact, onExpand }: { compact: boolean; onExpand: () => void }) {
   const { t, lang, setLang } = useI18n();
   const { masked, toggle: toggleMask } = useMask();
   const [dark, toggleTheme] = useTheme();
@@ -209,6 +294,7 @@ function SidebarSettings({ compact }: { compact: boolean }) {
           />
         }
       />
+      <SettingsKeyRow compact={compact} onExpand={onExpand} />
     </div>
   );
 }
@@ -380,7 +466,7 @@ export default function AppShell({
             )}
           </div>
           <NavRail compact={compact} onNavigate={() => setDrawerOpen(false)} />
-          <SidebarSettings compact={compact} />
+          <SidebarSettings compact={compact} onExpand={() => { if (collapsed) toggleCollapsed(); }} />
         </aside>
 
         <div className="app-main">

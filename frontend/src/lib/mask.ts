@@ -492,6 +492,10 @@ const KEY_KINDS: Record<string, MaskKind> = {
   bssid: "mac",
   neighbor_mac: "mac",
   client_mac: "mac",
+  // パケットキャプチャ（/api/pcap）: AP の MAC の配列
+  ap_macs: "mac",
+  requested_ap_macs: "mac",
+  accepted_ap_macs: "mac",
   ip: "ip",
   ip_address: "ip",
   ssid: "ssid",
@@ -502,6 +506,8 @@ const KEY_KINDS: Record<string, MaskKind> = {
   rftemplate_name: "rfTemplateName",
   // 資格情報（トークンは先頭 10 文字がサーバから来る。画面共有では隠す）
   mist_api_token: "token",
+  // キャプチャ用トークンの状態（GET /api/pcap/capture-token）の環境名
+  environment: "envName",
   // 利用者が付けた自由入力
   tags: "tag",
   // JSON 文字列（中に ap_name 等が入る）
@@ -513,6 +519,8 @@ const KEY_KINDS: Record<string, MaskKind> = {
   detail: "freeText",
   recommendation: "freeText",
   error: "freeText",
+  abort_reason: "freeText",
+  verdict_reason: "freeText",
   message: "freeText",
   warnings: "freeText",
   floor_resolution_notes: "freeText",

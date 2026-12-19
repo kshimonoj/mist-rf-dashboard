@@ -312,6 +312,38 @@ m3e-switch:not(:defined) { display: inline-block; width: 52px; height: 32px; }
   font-size: 14px;
 }
 .app-setting-label { flex: 1 1 auto; white-space: nowrap; }
+/* 設定キー（X-Settings-Key）の行と入力欄 */
+.app-settings-key-status {
+  display: block;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.app-settings-key-btn {
+  font-size: 12px;
+  padding: 2px 8px;
+  border: 1px solid var(--md-sys-color-outline);
+  border-radius: var(--md-sys-shape-corner-full);
+  color: var(--md-sys-color-on-surface-variant);
+  background: transparent;
+  white-space: nowrap;
+}
+.app-settings-key-btn:disabled { opacity: 0.4; }
+.app-settings-key-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 4px 8px 8px;
+}
+.app-settings-key-form input {
+  flex: 1 1 8rem;
+  min-width: 0;
+  padding: 4px 8px;
+  font-size: 13px;
+  border: 1px solid var(--md-sys-color-outline);
+  border-radius: var(--md-sys-shape-corner-small);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+}
 .app-lang-toggle {
   display: inline-flex;
   border: 1px solid var(--md-sys-color-outline);

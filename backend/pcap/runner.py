@@ -33,6 +33,7 @@ OWNERSHIP_WINDOW_SECONDS = 30
 
 ABORT_BUSY = "another capture is already running on this site (not stopped)"
 ABORT_FORBIDDEN = "capture token is not permitted (HTTP 403)"
+CANCEL_AFTER_CAPTURE = "cancel requested after all captures had stopped; results kept"
 
 
 class Abort(Exception):
@@ -310,6 +311,9 @@ class CaptureRunner:
         finally:
             for t in fetchers:
                 t.join()
+        if status == "completed" and self.cancel_event.is_set():
+            # キャプチャはすべて止め終わり、取得・解析の途中でキャンセルが届いた。結果は有効なので残す
+            reason = CANCEL_AFTER_CAPTURE
         fetched = {int(t.name.rsplit("-", 1)[1]) for t in fetchers}
         for st in self.states:
             # fetch を起動していないグループ（中止・未着手）を未計測／スキップにする

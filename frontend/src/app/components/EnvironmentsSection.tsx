@@ -5,6 +5,7 @@ import { useState } from "react";
 import useSWR from "swr";
 import {
   activateCredential,
+  ApiError,
   createCredential,
   deleteCredential,
   fetchCredentials,
@@ -13,6 +14,7 @@ import {
 } from "@/lib/api";
 import { useMask } from "@/app/providers";
 import { useI18n } from "@/app/i18n";
+import { authErrorKey } from "@/lib/pcap";
 
 const MIST_REGIONS = [
   { label: "Global 01", url: "https://api.mist.com/api/v1" },
@@ -60,6 +62,12 @@ const EMPTY_FORM: FormState = {
 export default function EnvironmentsSection() {
   const { masked } = useMask();
   const { t } = useI18n();
+  /** 401 / 403 は、何が足りないか（設定キーの入力、SETTINGS_SECRET の設定）が分かる言葉にする */
+  const errMessage = (err: unknown, fallback: string): string => {
+    const key = err instanceof ApiError ? authErrorKey(err.status) : null;
+    if (key) return `${t(key)}（${(err as Error).message}）`;
+    return err instanceof Error ? err.message : fallback;
+  };
   const { data, mutate } = useSWR("credentials", fetchCredentials);
   const items = data?.items ?? [];
   const active = items.find((c) => c.is_active);
@@ -137,7 +145,7 @@ export default function EnvironmentsSection() {
       await mutate();
       setForm(null);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : t("save.failed"), false);
+      showToast(errMessage(err, t("save.failed")), false);
     } finally {
       setSaving(false);
     }
@@ -150,7 +158,7 @@ export default function EnvironmentsSection() {
       await mutate();
       showToast(t("env.deleted", { name: c.name }), true);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : t("env.deleteFailed"), false);
+      showToast(errMessage(err, t("env.deleteFailed")), false);
     }
   };
 
@@ -177,7 +185,7 @@ export default function EnvironmentsSection() {
         window.location.href = "/";
       }, 1200);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : t("env.switchFailed"), false);
+      showToast(errMessage(err, t("env.switchFailed")), false);
       setActivating(false);
     }
   };
@@ -290,6 +298,7 @@ export default function EnvironmentsSection() {
           <label className="block text-sm font-mono mb-1" style={{ color: "var(--text-secondary)" }}>
             Admin Key <span style={{ color: "var(--text-muted)" }}>(SETTINGS_SECRET)</span>
           </label>
+          <p className="text-[11px] mb-1" style={{ color: "var(--text-muted)" }}>{t("env.secretSidebarHint")}</p>
           <input
             type="password"
             value={settingsKey}

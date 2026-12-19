@@ -12,6 +12,7 @@ import os
 import re
 import threading
 import uuid
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
@@ -19,6 +20,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from pcap import store
+from pcap import candidates as cand
 from pcap.analysis import CRITERIA
 from pcap.grouping import estimate_seconds, make_groups
 from pcap.mist_api import MistCaptureApi
@@ -62,7 +64,7 @@ def _require_settings_key(x_settings_key: str = Header(default="")) -> None:
     secret = _credentials._settings_secret or ""
     if not secret.strip():  # 空白だけの値も未設定として拒否する
         raise HTTPException(status_code=403, detail=SETTINGS_SECRET_REQUIRED)
-    if not hmac.compare_digest(x_settings_key.encode(), secret.encode()):
+    if not hmac.compare_digest(x_settings_key.strip().encode(), secret.strip().encode()):
         raise HTTPException(status_code=401, detail="Invalid or missing X-Settings-Key header")
 
 
@@ -99,6 +101,12 @@ def _default_api_factory(credential_id: Optional[int]) -> Optional[MistCaptureAp
 api_factory: Callable[[Optional[int]], Optional[MistCaptureApi]] = _default_api_factory
 
 
+CAPTURE_TOKEN_IS_SETTINGS_KEY = (
+    "入力された値は設定キー（SETTINGS_SECRET）です。"
+    "ここには Helpdesk 権限の Mist API トークンを入力してください"
+)
+
+
 class CaptureTokenBody(BaseModel):
     token: str
 
@@ -119,6 +127,10 @@ def set_capture_token(body: CaptureTokenBody) -> dict[str, Any]:
     token = (body.token or "").strip()
     if not token or len(token) > 512 or any(c.isspace() for c in token):
         raise HTTPException(status_code=400, detail="キャプチャ用トークンの形式が正しくありません")
+    # 設定キー（SETTINGS_SECRET）の取り違えを拒否する。登録すると Mist へ Authorization として送られてしまう
+    secret = _credentials._settings_secret or ""
+    if secret.strip() and hmac.compare_digest(token.encode(), secret.strip().encode()):
+        raise HTTPException(status_code=400, detail=CAPTURE_TOKEN_IS_SETTINGS_KEY)
     db = store.session()
     try:
         cred = _active_credential(db)
@@ -296,6 +308,61 @@ def _get_run(db, run_id: str):
     if row is None:
         raise HTTPException(status_code=404, detail="run が見つかりません")
     return row
+
+
+# ---------------------------------------------------------------------------
+# 要件2: 指定した時間帯に 5GHz の端末がずっとゼロだった AP の候補
+# ---------------------------------------------------------------------------
+
+
+def _utcnow() -> datetime:
+    """UTC の naive datetime（DB の timestamp と同じ形）。テストで差し替える。"""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _parse_hour(value: str, name: str) -> datetime:
+    try:
+        dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except (ValueError, AttributeError):
+        raise HTTPException(status_code=400, detail=f"{name} の日時の形式が正しくありません（ISO 8601）")
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+    if dt != cand.hour_floor(dt):
+        raise HTTPException(status_code=400, detail=f"{name} は 1 時間単位（分・秒が 0）で指定してください")
+    return dt
+
+
+@router.get("/candidates")
+def get_candidates(
+    site_id: str = Query(...),
+    from_: str = Query(..., alias="from"),
+    to: str = Query(...),
+) -> dict[str, Any]:
+    """過去 24 時間のうち 1 時間単位で選んだ時間帯について、AP ごとに候補かどうかを返す。"""
+    if not _SITE_RE.match(site_id or ""):
+        raise HTTPException(status_code=400, detail="site_id の形式が正しくありません")
+    start, end = _parse_hour(from_, "from"), _parse_hour(to, "to")
+    now = _utcnow()
+    lower, upper = cand.window_limits(now)
+    if start >= end:
+        raise HTTPException(status_code=400, detail="from は to より前にしてください")
+    if end > upper:
+        raise HTTPException(status_code=400, detail="未来の時刻は指定できません")
+    if start < lower:
+        raise HTTPException(status_code=400, detail="過去 24 時間より前は指定できません")
+    db = store.session()
+    try:
+        items = cand.load_candidates(db, site_id, start, end, known_since=lower, now=now)
+    finally:
+        db.close()
+    return {
+        "site_id": site_id,
+        "from": fmt_dt(start),
+        "to": fmt_dt(end),
+        "bucket_minutes": cand.BUCKET_MINUTES,
+        "total_buckets": cand.elapsed_bucket_count(start, end, now),
+        "items": items,
+    }
 
 
 @router.get("/runs")

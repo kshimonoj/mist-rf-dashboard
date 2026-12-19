@@ -183,3 +183,26 @@ def test_default_seconds_is_10_and_estimate_follows(client):
     assert body["estimate_seconds"] == body["groups_total"] * (10 + GROUP_OVERHEAD_SECONDS)
     c.post(f"/api/pcap/runs/{body['run_id']}/cancel")
     _wait(c, body["run_id"])
+
+
+def test_capture_token_rejects_settings_key(client):
+    """設定キーをキャプチャ用トークン欄に取り違えて入れても登録しない（Mist へ送られないように）。"""
+    c, _ = client
+    for value in (SETTINGS_KEY, f"  {SETTINGS_KEY}  "):
+        r = c.put("/api/pcap/capture-token", json={"token": value})
+        assert r.status_code == 400
+        assert "SETTINGS_SECRET" in r.json()["detail"]
+        assert SETTINGS_KEY not in r.text
+    assert c.get("/api/pcap/capture-token").json()["configured"] is False
+    assert c.put("/api/pcap/capture-token", json={"token": TOKEN}).status_code == 200
+
+
+def test_settings_key_surrounding_spaces_are_ignored(client, monkeypatch):
+    """SETTINGS_SECRET の前後の空白で、正しいキーが常に 401 にならない（strip して比べる）。"""
+    import routers.credentials as cred
+    c, _ = client
+    monkeypatch.setattr(cred, "_settings_secret", f" {SETTINGS_KEY} ")
+    assert c.put("/api/pcap/capture-token", json={"token": TOKEN},
+                 headers={"X-Settings-Key": SETTINGS_KEY}).status_code == 200
+    assert c.put("/api/pcap/capture-token", json={"token": TOKEN},
+                 headers={"X-Settings-Key": "wrong"}).status_code == 401

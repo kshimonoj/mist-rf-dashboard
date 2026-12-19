@@ -66,7 +66,7 @@ test("ホスト名は Client-001 形式になる", () => {
 });
 
 test("MAC はローカル管理アドレス 02:f… になる", () => {
-  const out = maskPayload({ mac: "a8:f7:d9:81:e2:da" });
+  const out = maskPayload({ mac: "02:00:00:81:e2:da" });
   assert.equal(out.mac, "02:f0:00:00:00:01");
 });
 
@@ -101,7 +101,7 @@ test("CSV 仮名化（AP_0001 / SITE_001 / FLOOR_001 / HOST_0001）と同じ形�
 // ---------------------------------------------------------------------------
 
 test("同じ入力は常に同じ出力になる（同一レジストリ内で繰り返し）", () => {
-  const payload = { ap_name: "AP-西館-01", site_name: "1_Kyobashi", mac: "a8:f7:d9:81:e2:da" };
+  const payload = { ap_name: "AP-西館-01", site_name: "1_Kyobashi", mac: "02:00:00:81:e2:da" };
   const a = maskPayload(payload);
   const b = maskPayload(payload);
   assert.deepEqual(a, b);
@@ -140,7 +140,7 @@ test("数百件の異なる入力が、すべて異なる出力になる", () =>
   for (let i = 0; i < 500; i++) {
     rows.push({
       ap_name: `STASW-05F-AP63E-${String(i).padStart(4, "0")}`,
-      mac: `a8:f7:d9:${String(i % 256).padStart(2, "0")}:${String((i >> 8) % 256).padStart(2, "0")}:01`,
+      mac: `02:00:00:${String(i % 256).padStart(2, "0")}:${String((i >> 8) % 256).padStart(2, "0")}:01`,
       hostname: `host-${i}`,
       site_name: `site-${i}`,
       map_name: `floor-${i}`,
@@ -248,7 +248,7 @@ test("column_kinds（キーが列名の入れ物）の値は壊さない", () =>
 
 test("トグル OFF のときは入力がそのまま返る", () => {
   setMaskEnabled(false);
-  const payload = { ap_name: "STASW-05F-AP63E-0190", mac: "a8:f7:d9:81:e2:da" };
+  const payload = { ap_name: "STASW-05F-AP63E-0190", mac: "02:00:00:81:e2:da" };
   assert.equal(maskResponse(payload), payload); // 同一オブジェクトがそのまま返る
 });
 
@@ -267,11 +267,11 @@ test("トグル ON のときだけ変換される", () => {
 // ---------------------------------------------------------------------------
 
 test("MAC の桁数と区切りが保たれる", () => {
-  assert.equal(maskScalar("mac", "a8:f7:d9:81:e2:da"), "02:f0:00:00:00:01");
-  assert.equal(maskScalar("mac", "a8-f7-d9-81-e2-da"), "02-f0-00-00-00-01"); // 同じ AP → 同じ番号
-  assert.equal(maskScalar("mac", "a8f7d981e2da"), "02f000000001");
-  assert.equal(maskScalar("mac", "A8:F7:D9:81:E2:DA"), "02:F0:00:00:00:01"); // 大文字も維持
-  assert.equal(maskScalar("mac", "a8f7.d981.e2da"), "02f0.0000.0001");
+  assert.equal(maskScalar("mac", "02:00:00:81:e2:da"), "02:f0:00:00:00:01");
+  assert.equal(maskScalar("mac", "02-00-00-81-e2-da"), "02-f0-00-00-00-01"); // 同じ AP → 同じ番号
+  assert.equal(maskScalar("mac", "02000081e2da"), "02f000000001");
+  assert.equal(maskScalar("mac", "02:00:00:81:E2:DA"), "02:F0:00:00:00:01"); // 大文字も維持
+  assert.equal(maskScalar("mac", "0200.0081.e2da"), "02f0.0000.0001");
 });
 
 test("IP はドット区切り 4 オクテットのまま", () => {
@@ -313,8 +313,8 @@ test("同じ応答に入っている実名は、自由文からも落ちる", ()
 });
 
 test("自由文の中の MAC / IP も落ちる", () => {
-  const out = scrubText("AP a8:f7:d9:81:e2:da (10.1.2.3) が応答しません");
-  assert.ok(!out.includes("a8:f7:d9:81:e2:da"), out);
+  const out = scrubText("AP 02:00:00:81:e2:da (10.1.2.3) が応答しません");
+  assert.ok(!out.includes("02:00:00:81:e2:da"), out);
   assert.ok(!out.includes("10.1.2.3"), out);
 });
 
@@ -381,7 +381,7 @@ test("先行取得（別応答）で採番済みの AP 名は、その後の自�
   // Hang AP / Floor Peak の「サイト選択時に AP 一覧を先行取得する」を模する:
   // 1 つ目の応答（AP 一覧）で ap_name を採番したあと、2 つ目の応答（警告文）の中の
   // 同じ AP 名も置換されることを確認する。
-  maskPayload([{ ap_name: "STASW-05F-AP63E-0190", mac: "a8:f7:d9:81:e2:da" }]);
+  maskPayload([{ ap_name: "STASW-05F-AP63E-0190", mac: "02:00:00:81:e2:da" }]);
   const out = maskPayload({
     warnings: ["STASW-05F-AP63E-0190 の応答が途絶えています"],
   });
@@ -417,7 +417,7 @@ test("prefetchForMask はマスク ON のとき取得関数を呼び、失敗し
 });
 
 test("ホスト名の欄に MAC が入っていれば MAC として変換する", () => {
-  const out = maskPayload({ target_type: "client", target_name: "a8:f7:d9:81:e2:da" });
+  const out = maskPayload({ target_type: "client", target_name: "02:00:00:81:e2:da" });
   assert.equal(out.target_name, "02:f0:00:00:00:01");
 });
 
@@ -461,7 +461,7 @@ test("RRM の明細行と AP 別集計は AP 名・MAC・サイト名が仮名�
         reason: "radar-detected",
         site_name: "1_Kyobashi",
         ap_name: "STASW-05F-AP63E-0190",
-        ap_mac: "a8:f7:d9:81:e2:da",
+        ap_mac: "02:00:00:81:e2:da",
         band: "5",
         match_status: "too_far",
         contaminated: true,
@@ -469,7 +469,7 @@ test("RRM の明細行と AP 別集計は AP 名・MAC・サイト名が仮名�
       },
     ],
     meta: {
-      by_ap: [{ site_name: "1_Kyobashi", ap_name: "STASW-05F-AP63E-0190", ap_mac: "a8:f7:d9:81:e2:da", changes: 4 }],
+      by_ap: [{ site_name: "1_Kyobashi", ap_name: "STASW-05F-AP63E-0190", ap_mac: "02:00:00:81:e2:da", changes: 4 }],
       hourly: [{ bucket: "2026-08-20 02:00:00", changes_RADAR: 1, changes_total: 1 }],
       class_colors: { RADAR: "D62728", POST_RADAR: "FF7F0E", RRM: "1F77B4" },
     },

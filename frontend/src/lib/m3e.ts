@@ -39,6 +39,8 @@ export function registerM3e(): Promise<unknown> {
     import("@m3e/icons/outlined/visibility"),
     import("@m3e/icons/outlined/visibility_off"),
     import("@m3e/icons/outlined/refresh"),
+    import("@m3e/icons/outlined/radar"),
+    import("@m3e/icons/outlined/key"),
   ]).catch((e) => {
     // 読み込みに失敗しても画面は動く（未登録タグの中身＝ラベル文字がそのまま出る）
     loading = null;

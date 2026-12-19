@@ -9,12 +9,12 @@ import { test } from "node:test";
 import { NAV_ITEMS, isNavItemEnabled, activeNavId, resolveHomeTab } from "../src/lib/nav.ts";
 import { ja } from "../src/lib/i18n/ja.ts";
 
-test("デスティネーションは 8 つで、順序が固定", () => {
+test("デスティネーションは 9 つで、順序が固定", () => {
   assert.deepEqual(
     NAV_ITEMS.map((x) => x.id),
-    ["overview", "floormap", "insights", "history", "hangap", "floorpeak", "rrm", "report"],
+    ["overview", "floormap", "insights", "history", "hangap", "floorpeak", "rrm", "pcap", "report"],
   );
-  assert.equal(new Set(NAV_ITEMS.map((x) => x.href)).size, 8);
+  assert.equal(new Set(NAV_ITEMS.map((x) => x.href)).size, 9);
 });
 
 test("ラベルと無効理由の i18n キーが辞書にある", () => {
@@ -66,4 +66,11 @@ test("F2: タブ解決は左ナビの無効判定と一致する", () => {
   for (const masked of [true, false]) {
     assert.equal(resolveHomeTab("floormap", masked) === "floormap", isNavItemEnabled(floormap, masked));
   }
+});
+
+test("Packet Capture は /pcap で、マスク中も選べる", () => {
+  const item = NAV_ITEMS.find((x) => x.id === "pcap");
+  assert.equal(item.href, "/pcap");
+  assert.equal(isNavItemEnabled(item, true), true);
+  assert.equal(activeNavId("/pcap", "overview"), "pcap");
 });
