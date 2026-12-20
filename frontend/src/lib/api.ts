@@ -2035,18 +2035,24 @@ export interface PcapStartResult {
 export interface PcapCandidateItem {
   ap_mac: string;
   ap_name: string | null;
-  verdict: "candidate" | "not_candidate" | "unknown";
-  collected_buckets: number;
-  total_buckets: number;
-  max_clients_5g: number | null;
+  verdict: "candidate" | "not_candidate";
+  /** 時間帯と重なる 5GHz の接続の件数（切断済みのセッション + 今つながっている端末） */
+  sessions_5g: number;
+  /** そのうち今つながっている端末 */
+  connected_5g: number;
+  /** 時間帯中にオフラインだったと分かる AP の注記 */
+  offline: { kind: "offline" | "rebooted"; at: string | null } | null;
 }
 
 export interface PcapCandidates {
   site_id: string;
   from: string;
   to: string;
-  bucket_minutes: number;
-  total_buckets: number;
+  source: "mist_sessions";
+  lookback_days: number;
+  api_calls: number;
+  /** 時間帯の終わりが今に近い（Mist の記録の反映に数分の遅れがある） */
+  lag_note: boolean;
   items: PcapCandidateItem[];
 }
 

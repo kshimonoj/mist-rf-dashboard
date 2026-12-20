@@ -198,6 +198,17 @@ class MistCaptureApi:
     def ap_stats(self, site_id: str) -> Resp:
         return self._get("ap stats", f"/sites/{site_id}/stats/devices?type=ap", self._read)
 
+    def client_stats(self, site_id: str) -> Resp:
+        """今つながっている端末の一覧（候補の判定で、まだセッションになっていない接続を補う）。"""
+        return self._get("client stats", f"/sites/{site_id}/stats/clients", self._read)
+
+    def client_sessions(self, site_id: str, start_ts: float, end_ts: float,
+                        search_after: Optional[str] = None) -> Resp:
+        """5GHz のクライアントセッションの 1 ページ（切断の時刻が start〜end のもの）。"""
+        from pcap.candidates import session_search_path
+        return self._get("client sessions", session_search_path(site_id, start_ts, end_ts, search_after),
+                         self._read)
+
     # -- ダウンロード（jwt のみ） ---------------------------------------------
     def download(self, url: str, dest: str) -> int:
         """pcap_url を dest に保存し、バイト数を返す。失敗は DownloadError（RuntimeError の一種。URL を含めない）。

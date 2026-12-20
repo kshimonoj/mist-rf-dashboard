@@ -8,8 +8,8 @@
  * - 再起動ループ検証（47番）: app/components/RadioLoopTab.tsx
  *
  * - 要件1: サイトの全 AP にキャプチャを打ち、AP（無線）ごとの件数と判定を出す
- * - 要件2: 過去 24 時間から 1 時間単位で選んだ時間帯に 5GHz の端末が「ずっとゼロ」だった AP を候補に出し、
- *   選んだ AP だけにキャプチャを打つ
+ * - 要件2: 最大 7 日前までの 1 時間単位の時間帯に 5GHz の端末が 1 台もつながらなかった AP を、Mist の
+ *   クライアントセッションの記録で候補に出し（50番）、選んだ AP だけにキャプチャを打つ
  *
  * 書き込み系（起動・キャンセル・削除・トークン登録／削除）は、サイドバーの管理パスワード（X-Settings-Key）を
  * 付けて送る（lib/api.ts）。マスク ON のときも、キャプチャの対象 MAC は実際の値を送る必要があるので、
@@ -39,6 +39,7 @@ import {
   fetchPcapRuns,
   fetchSites,
   getPcapFileUrl,
+  PcapCandidateItem,
   PcapCandidates,
   PcapResultRow,
   PcapRunInfo,
@@ -51,9 +52,17 @@ import {
   groupErrorText,
   authErrorKey,
   CANDIDATE_LABEL_KEYS,
+  candidateRange,
+  CANDIDATE_PRESETS,
+  CandidatePreset,
   CandidateVerdict,
   defaultChecked,
-  hourBoundaries,
+  fromZonedHour,
+  LOOKBACK_DAYS,
+  presetRange,
+  rangeErrorKey,
+  toZonedHour,
+  ZonedHour,
   isRunActive,
   reasonText,
   verdictStyle,
@@ -219,6 +228,47 @@ function CaptureTokenCard({ onChanged }: { onChanged: () => void }) {
 // 要件2: 候補
 // ---------------------------------------------------------------------------
 
+/** 日付（ネイティブの date 入力）+ 時（00〜23）の 1 組 */
+function ZonedHourInput({
+  label, value, onChange, minDate, maxDate,
+}: {
+  label: string;
+  value: ZonedHour;
+  onChange: (v: ZonedHour) => void;
+  minDate: string;
+  maxDate: string;
+}) {
+  const { t } = useI18n();
+  return (
+    <fieldset className="flex flex-col gap-1">
+      <legend className="mb-1">{label}</legend>
+      <div className="flex gap-1">
+        <input
+          type="date"
+          value={value.date}
+          min={minDate}
+          max={maxDate}
+          onChange={(e) => onChange({ ...value, date: e.target.value })}
+          aria-label={`${label} ${t("pcap.cand.date")}`}
+          className="px-2 py-1 rounded border text-sm"
+          style={{ ...inputStyle, colorScheme: "light dark" }}
+        />
+        <select
+          value={value.hour}
+          onChange={(e) => onChange({ ...value, hour: Number(e.target.value) })}
+          aria-label={`${label} ${t("pcap.cand.hour")}`}
+          className="px-2 py-1 rounded border text-sm"
+          style={inputStyle}
+        >
+          {Array.from({ length: 24 }, (_v, h) => (
+            <option key={h} value={h}>{String(h).padStart(2, "0")}:00</option>
+          ))}
+        </select>
+      </div>
+    </fieldset>
+  );
+}
+
 function CandidatePicker({
   siteId, selected, onSelected,
 }: {
@@ -229,14 +279,30 @@ function CandidatePicker({
 }) {
   const { t } = useI18n();
   const { timezone } = useTimezone();
-  const bounds = useMemo(() => hourBoundaries(new Date()), []);
-  const [fromIdx, setFromIdx] = useState(bounds.length - 2); // 既定: 直近 1 時間
-  const [toIdx, setToIdx] = useState(bounds.length - 1);
+  // 「今」は 1 分ごとに進める（開いたままでも選べる範囲がずれないように）
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const id = setInterval(() => setNow(new Date()), 60_000);
+    return () => clearInterval(id);
+  }, []);
+  const [fromV, setFromV] = useState<ZonedHour>(() => toZonedHour(presetRange("last1h", new Date(), timezone).from, timezone));
+  const [toV, setToV] = useState<ZonedHour>(() => toZonedHour(presetRange("last1h", new Date(), timezone).to, timezone));
   const [result, setResult] = useState<{ data: PcapCandidates; realMacs: string[] } | null>(null);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   // サイトを切り替えた後に古いサイトの応答が届いても、選択を上書きしない
   const reqRef = useRef(0);
+
+  const applyPreset = useCallback((p: CandidatePreset) => {
+    const d = new Date();
+    setNow(d);
+    const r = presetRange(p, d, timezone);
+    setFromV(toZonedHour(r.from, timezone));
+    setToV(toZonedHour(r.to, timezone));
+  }, [timezone]);
+
+  // 表示のタイムゾーンが決まった（設定から読み込まれた）ら、既定の直近 1 時間を選び直す
+  useEffect(() => { applyPreset("last1h"); }, [applyPreset]);
 
   useEffect(() => {
     reqRef.current += 1;
@@ -248,14 +314,22 @@ function CandidatePicker({
   }, [siteId]);
 
   const label = (d: Date) => toLocalDateTimeShort(d.toISOString(), timezone);
+  const { lower, upper } = candidateRange(now, timezone);
+  const fromDate = fromZonedHour(fromV.date, fromV.hour, timezone);
+  const toDate = fromZonedHour(toV.date, toV.hour, timezone);
+  const rangeErr = rangeErrorKey(fromDate, toDate, now, timezone);
+  const minDate = toZonedHour(lower, timezone).date;
+  const maxDate = toZonedHour(upper, timezone).date;
 
   const load = async () => {
-    if (!siteId || fromIdx >= toIdx) return;
+    const d = new Date();
+    setNow(d);
+    if (!siteId || !fromDate || !toDate || rangeErrorKey(fromDate, toDate, d, timezone)) return;
     const req = ++reqRef.current;
     setLoading(true);
     setErr(null);
     try {
-      const r = await fetchPcapCandidates(siteId, bounds[fromIdx].toISOString(), bounds[toIdx].toISOString());
+      const r = await fetchPcapCandidates(siteId, fromDate.toISOString(), toDate.toISOString());
       if (req !== reqRef.current) return;
       setResult(r);
       onSelected(r.realMacs.filter((_m, i) => defaultChecked(r.data.items[i].verdict)));
@@ -274,35 +348,32 @@ function CandidatePicker({
 
   const items = result?.data.items ?? [];
   const nCandidates = items.filter((x) => x.verdict === "candidate").length;
+  const offlineText = (o: PcapCandidateItem["offline"]) => {
+    if (!o) return null;
+    if (o.kind === "rebooted") return t("pcap.cand.rebooted", { at: o.at ? label(new Date(o.at)) : "-" });
+    return o.at ? t("pcap.cand.offline", { at: label(new Date(o.at)) }) : t("pcap.cand.offlineUnknown");
+  };
 
   return (
     <div className="mt-3 space-y-2">
+      <div className="flex flex-wrap gap-1.5 text-xs">
+        {CANDIDATE_PRESETS.map((p) => (
+          <button
+            key={p}
+            onClick={() => applyPreset(p)}
+            className="px-2 py-1 rounded border"
+            style={buttonStyle}
+          >
+            {t(`pcap.cand.preset.${p}`)}
+          </button>
+        ))}
+      </div>
       <div className="flex flex-wrap items-end gap-3 text-xs" style={{ color: "var(--text-secondary)" }}>
-        <label className="flex flex-col gap-1">
-          {t("pcap.cand.from")}
-          <select
-            value={fromIdx}
-            onChange={(e) => setFromIdx(Number(e.target.value))}
-            className="px-2 py-1.5 rounded border text-sm"
-            style={inputStyle}
-          >
-            {bounds.slice(0, -1).map((d, i) => <option key={i} value={i}>{label(d)}</option>)}
-          </select>
-        </label>
-        <label className="flex flex-col gap-1">
-          {t("pcap.cand.to")}
-          <select
-            value={toIdx}
-            onChange={(e) => setToIdx(Number(e.target.value))}
-            className="px-2 py-1.5 rounded border text-sm"
-            style={inputStyle}
-          >
-            {bounds.map((d, i) => i === 0 ? null : <option key={i} value={i}>{label(d)}</option>)}
-          </select>
-        </label>
+        <ZonedHourInput label={t("pcap.cand.from")} value={fromV} onChange={setFromV} minDate={minDate} maxDate={maxDate} />
+        <ZonedHourInput label={t("pcap.cand.to")} value={toV} onChange={setToV} minDate={minDate} maxDate={maxDate} />
         <button
           onClick={load}
-          disabled={!siteId || loading || fromIdx >= toIdx}
+          disabled={!siteId || loading || rangeErr !== null}
           className="flex items-center gap-1 px-3 py-1.5 rounded border text-xs disabled:opacity-40"
           style={buttonStyle}
         >
@@ -310,7 +381,10 @@ function CandidatePicker({
           {t("pcap.cand.load")}
         </button>
       </div>
-      {fromIdx >= toIdx && <Notice kind="error">{t("pcap.cand.badRange")}</Notice>}
+      <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+        {t("pcap.cand.rangeHint", { from: label(lower), to: label(upper), days: LOOKBACK_DAYS })}
+      </p>
+      {rangeErr && <Notice kind="error">{t(rangeErr, { days: LOOKBACK_DAYS })}</Notice>}
       <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>{t("pcap.cand.help")}</p>
       {err && <Notice kind="error">{err}</Notice>}
       {result && (
@@ -320,6 +394,7 @@ function CandidatePicker({
               ? t("pcap.cand.found", { n: nCandidates, total: items.length })
               : t("pcap.cand.none", { total: items.length })}
           </p>
+          {result.data.lag_note && <Notice kind="info">{t("pcap.cand.lagNote")}</Notice>}
           {items.length > 0 && (
             <div className="overflow-x-auto">
               <table className="text-xs w-full">
@@ -329,14 +404,13 @@ function CandidatePicker({
                     <th className="text-left px-2 py-1">AP</th>
                     <th className="text-left px-2 py-1">MAC</th>
                     <th className="text-left px-2 py-1">{t("pcap.cand.verdict")}</th>
-                    <th className="text-right px-2 py-1">{t("pcap.cand.coverage")}</th>
-                    <th className="text-right px-2 py-1">{t("pcap.cand.maxClients")}</th>
+                    <th className="text-right px-2 py-1">{t("pcap.cand.sessions")}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {items.map((x, i) => {
                     const real = result.realMacs[i];
-                    const pct = x.total_buckets ? Math.round((x.collected_buckets / x.total_buckets) * 100) : 0;
+                    const note = offlineText(x.offline);
                     return (
                       <tr key={`${x.ap_mac}-${i}`} className="border-t" style={{ borderColor: "var(--chart-grid)" }}>
                         <td className="px-2 py-1">
@@ -350,17 +424,21 @@ function CandidatePicker({
                         <td className="px-2 py-1" style={{ color: "var(--text-primary)" }}>{x.ap_name ?? "-"}</td>
                         <td className="px-2 py-1 font-mono" style={{ color: "var(--text-secondary)" }}>{x.ap_mac}</td>
                         <td className="px-2 py-1">
-                          <span style={{
-                            color: x.verdict === "candidate" ? "var(--yellow)"
-                              : x.verdict === "unknown" ? "var(--text-muted)" : "var(--text-secondary)",
-                          }}>
-                            {t(CANDIDATE_LABEL_KEYS[x.verdict as CandidateVerdict] ?? "pcap.cand.unknown")}
+                          <span style={{ color: x.verdict === "candidate" ? "var(--yellow)" : "var(--text-secondary)" }}>
+                            {t(CANDIDATE_LABEL_KEYS[x.verdict as CandidateVerdict] ?? "pcap.cand.not_candidate")}
                           </span>
+                          {note && (
+                            <span className="ml-2 text-[11px]" style={{ color: "var(--text-muted)" }}>{note}</span>
+                          )}
                         </td>
                         <td className="px-2 py-1 text-right font-mono">
-                          {x.collected_buckets}/{x.total_buckets} ({pct}%)
+                          {x.sessions_5g}
+                          {x.connected_5g > 0 && (
+                            <span className="ml-1" style={{ color: "var(--text-muted)" }}>
+                              {t("pcap.cand.connectedNow", { n: x.connected_5g })}
+                            </span>
+                          )}
                         </td>
-                        <td className="px-2 py-1 text-right font-mono">{x.max_clients_5g ?? "-"}</td>
                       </tr>
                     );
                   })}

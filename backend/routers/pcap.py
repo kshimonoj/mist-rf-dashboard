@@ -48,6 +48,8 @@ _RUNNERS: dict[str, CaptureRunner] = {}
 _SITE_ACTIVE: dict[str, str] = {}
 _LOOPS: dict[str, "rloop.LoopRunner"] = {}
 LOOP_PREFIX = "loop:"
+#: 候補を判定中のサイト（同時に 1 本）
+_CAND_ACTIVE: set[str] = set()
 
 
 # ---------------------------------------------------------------------------
@@ -366,7 +368,7 @@ def _get_run(db, run_id: str):
 
 
 # ---------------------------------------------------------------------------
-# 要件2: 指定した時間帯に 5GHz の端末がずっとゼロだった AP の候補
+# 要件2: 指定した時間帯に 5GHz の端末が 1 台もつながらなかった AP の候補（50番: Mist の記録で判定）
 # ---------------------------------------------------------------------------
 
 
@@ -376,15 +378,48 @@ def _utcnow() -> datetime:
 
 
 def _parse_hour(value: str, name: str) -> datetime:
+    """時間帯の端。画面は表示のタイムゾーンの正時を送る。30 分・45 分ずれたタイムゾーンもあるので、
+    UTC では 15 分単位（秒は 0）まで受け付ける。"""
     try:
         dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
     except (ValueError, AttributeError):
         raise HTTPException(status_code=400, detail=f"{name} の日時の形式が正しくありません（ISO 8601）")
     if dt.tzinfo is not None:
         dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
-    if dt != cand.hour_floor(dt):
-        raise HTTPException(status_code=400, detail=f"{name} は 1 時間単位（分・秒が 0）で指定してください")
+    if dt.second or dt.microsecond or dt.minute % 15:
+        raise HTTPException(status_code=400, detail=f"{name} は 1 時間単位（正時）で指定してください")
     return dt
+
+
+def _candidate_source_error(e: "cand.CandidateSourceError") -> HTTPException:
+    """Mist から記録を取れなかったときの理由（46番の方式: 空の結果にせず、code と文を返す）。"""
+    if e.code == "mist_unreadable_next":
+        return HTTPException(status_code=502, detail={
+            "code": e.code,
+            "message": ("Mist のセッションの記録を最後まで読み切れなかったため、判定しませんでした"
+                        "（端末の取りこぼしを避けるため）。しばらくしてから再度お試しください"),
+        })
+    if e.code == "mist_too_many_sessions":
+        return HTTPException(status_code=502, detail={
+            "code": e.code,
+            "message": (f"時間帯のクライアントセッションが多すぎて読み切れませんでした"
+                        f"（{cand.MAX_SESSION_PAGES * cand.SESSION_PAGE_LIMIT} 件超）。時間帯を短くしてください"),
+        })
+    if e.status == 429:
+        return HTTPException(status_code=503, detail={
+            "code": "mist_rate_limited",
+            "message": "Mist API の呼び出し回数の上限に達しました（HTTP 429）。しばらく待ってから再度お試しください",
+        })
+    if e.status in (401, 403):
+        return HTTPException(status_code=502, detail={
+            "code": "mist_auth",
+            "message": f"Mist API のトークンが拒否されました（HTTP {e.status}）。環境設定のトークンを確認してください",
+        })
+    where = f"HTTP {e.status}" if e.status not in (None, -1) else "通信エラー"
+    return HTTPException(status_code=502, detail={
+        "code": "mist_unavailable",
+        "message": f"Mist API から {e.what} を取得できませんでした（{where}）",
+    })
 
 
 @router.get("/candidates")
@@ -393,30 +428,44 @@ def get_candidates(
     from_: str = Query(..., alias="from"),
     to: str = Query(...),
 ) -> dict[str, Any]:
-    """過去 24 時間のうち 1 時間単位で選んだ時間帯について、AP ごとに候補かどうかを返す。"""
+    """過去 7 日のうち 1 時間単位で選んだ時間帯について、AP ごとに候補かどうかを Mist の記録で返す。"""
     if not _SITE_RE.match(site_id or ""):
         raise HTTPException(status_code=400, detail="site_id の形式が正しくありません")
     start, end = _parse_hour(from_, "from"), _parse_hour(to, "to")
     now = _utcnow()
-    lower, upper = cand.window_limits(now)
+    lower, upper = cand.range_limits(now)
     if start >= end:
         raise HTTPException(status_code=400, detail="from は to より前にしてください")
     if end > upper:
         raise HTTPException(status_code=400, detail="未来の時刻は指定できません")
     if start < lower:
-        raise HTTPException(status_code=400, detail="過去 24 時間より前は指定できません")
-    db = store.session()
+        raise HTTPException(status_code=400, detail=f"過去 {cand.LOOKBACK_DAYS} 日より前は指定できません")
+    api = api_factory(None)
+    if api is None:
+        raise HTTPException(status_code=400, detail="Mist API のトークンが設定されていません")
+    # 同じサイトの判定は同時に 1 本だけ（連打・並列で定期収集と共有のトークンの上限を使い切らないため）
+    with _LOCK:
+        if site_id in _CAND_ACTIVE:
+            raise HTTPException(status_code=409, detail={
+                "code": "candidates_running",
+                "message": "このサイトの候補を判定中です。終わってから再度お試しください",
+            })
+        _CAND_ACTIVE.add(site_id)
     try:
-        items = cand.load_candidates(db, site_id, start, end, known_since=lower, now=now)
+        result = cand.load_candidates(api, site_id, start, end, now)
+    except cand.CandidateSourceError as e:
+        logger.warning(f"pcap candidates: {e.what} failed ({e.code}, {e.status})")
+        raise _candidate_source_error(e)
     finally:
-        db.close()
+        with _LOCK:
+            _CAND_ACTIVE.discard(site_id)
     return {
         "site_id": site_id,
         "from": fmt_dt(start),
         "to": fmt_dt(end),
-        "bucket_minutes": cand.BUCKET_MINUTES,
-        "total_buckets": cand.elapsed_bucket_count(start, end, now),
-        "items": items,
+        "source": "mist_sessions",
+        "lookback_days": cand.LOOKBACK_DAYS,
+        **result,
     }
 
 

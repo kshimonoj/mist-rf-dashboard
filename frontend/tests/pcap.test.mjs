@@ -8,7 +8,8 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import {
-  VERDICT_STYLES, verdictStyle, defaultChecked, CANDIDATE_LABEL_KEYS, hourBoundaries,
+  VERDICT_STYLES, verdictStyle, defaultChecked, CANDIDATE_LABEL_KEYS, CANDIDATE_PRESETS, LOOKBACK_DAYS,
+  candidateRange, presetRange, rangeErrorKey, toZonedHour, fromZonedHour,
   SETTINGS_KEY_ENDPOINTS, authErrorKey, abortReasonKey, isRunActive, abortText, groupErrorText,
 } from "../src/lib/pcap.ts";
 import {
@@ -45,21 +46,90 @@ test("判定ラベルのキーが ja/en の両方にある", () => {
   }
 });
 
-test("候補は既定でチェック、判定不可・端末ありは既定でチェックなし", () => {
+test("候補は既定でチェック、端末あり（と知らない値）は既定でチェックなし", () => {
   assert.equal(defaultChecked("candidate"), true);
   assert.equal(defaultChecked("unknown"), false);
   assert.equal(defaultChecked("not_candidate"), false);
 });
 
-test("時間の選択肢は正時の境界 25 個（過去 24 時間 + 現在の時間の終わり）", () => {
-  const b = hourBoundaries(new Date(2030, 0, 2, 9, 15, 30));
-  assert.equal(b.length, 25);
-  assert.equal(b[24].getHours(), 10);
-  assert.equal(b[24].getMinutes(), 0);
-  assert.equal(b[24].getTime() - b[0].getTime(), 24 * 3600_000);
-  for (const d of b) assert.equal(d.getMinutes() * 60 + d.getSeconds() + d.getMilliseconds(), 0);
+const TOKYO = "Asia/Tokyo";
+const iso = (d) => d.toISOString();
+
+test("日付 + 時の変換: 表示のタイムゾーン（日本時間）の正時を UTC にする", () => {
+  assert.equal(iso(fromZonedHour("2030-01-02", 19, TOKYO)), "2030-01-02T10:00:00.000Z");
+  // 日本時間の 0〜8 時は UTC では前日
+  assert.equal(iso(fromZonedHour("2030-01-02", 0, TOKYO)), "2030-01-01T15:00:00.000Z");
+  assert.deepEqual(toZonedHour(new Date("2030-01-01T15:30:00Z"), TOKYO), { date: "2030-01-02", hour: 0 });
+  assert.deepEqual(toZonedHour(new Date("2030-01-01T14:59:00Z"), TOKYO), { date: "2030-01-01", hour: 23 });
+  assert.equal(iso(fromZonedHour("2030-01-02", 9, "UTC")), "2030-01-02T09:00:00.000Z");
+  // 30 分ずれたタイムゾーン
+  assert.equal(iso(fromZonedHour("2030-01-02", 15, "Asia/Kolkata")), "2030-01-02T09:30:00.000Z");
+  // 夏時間（ニューヨーク、2030-03-10 に切り替わり）
+  assert.equal(iso(fromZonedHour("2030-03-10", 12, "America/New_York")), "2030-03-10T16:00:00.000Z");
+  assert.equal(iso(fromZonedHour("2030-03-09", 12, "America/New_York")), "2030-03-09T17:00:00.000Z");
+  // 形の違う入力
+  assert.equal(fromZonedHour("", 1, TOKYO), null);
+  assert.equal(fromZonedHour("2030-01-02", 24, TOKYO), null);
+});
+
+test("選べる範囲: 現在の時間の終わり（切り上げ）から 7 日前まで", () => {
+  const now = new Date("2030-01-02T10:15:30Z"); // 日本時間 19:15
+  const { lower, upper } = candidateRange(now, TOKYO);
+  assert.equal(iso(upper), "2030-01-02T11:00:00.000Z");
+  assert.equal(upper.getTime() - lower.getTime(), LOOKBACK_DAYS * 24 * 3600_000);
   // ちょうど正時なら切り上げない
-  assert.equal(hourBoundaries(new Date(2030, 0, 2, 9, 0, 0))[24].getHours(), 9);
+  assert.equal(iso(candidateRange(new Date("2030-01-02T10:00:00Z"), TOKYO).upper), "2030-01-02T10:00:00.000Z");
+});
+
+test("プリセット: 直近 1/3/24 時間・直近 7 日・昨日の 9〜18 時（日本時間）", () => {
+  const now = new Date("2030-01-02T10:15:00Z"); // 日本時間 2030-01-02 19:15
+  const r = (p) => { const x = presetRange(p, now, TOKYO); return [iso(x.from), iso(x.to)]; };
+  assert.deepEqual(r("last1h"), ["2030-01-02T10:00:00.000Z", "2030-01-02T11:00:00.000Z"]);
+  assert.deepEqual(r("last3h"), ["2030-01-02T08:00:00.000Z", "2030-01-02T11:00:00.000Z"]);
+  assert.deepEqual(r("last24h"), ["2030-01-01T11:00:00.000Z", "2030-01-02T11:00:00.000Z"]);
+  assert.deepEqual(r("last7d"), ["2029-12-26T11:00:00.000Z", "2030-01-02T11:00:00.000Z"]);
+  // 昨日 = 日本時間 2030-01-01 の 9〜18 時
+  assert.deepEqual(r("yesterdayWork"), ["2030-01-01T00:00:00.000Z", "2030-01-01T09:00:00.000Z"]);
+  // 日付の境界: 日本時間 0:30（UTC では前日 15:30）の「昨日」は日本時間の前日
+  const early = new Date("2030-01-01T15:30:00Z"); // 日本時間 2030-01-02 00:30
+  const y = presetRange("yesterdayWork", early, TOKYO);
+  assert.deepEqual([iso(y.from), iso(y.to)], ["2030-01-01T00:00:00.000Z", "2030-01-01T09:00:00.000Z"]);
+  // 月・年の境界
+  const ny = presetRange("yesterdayWork", new Date("2030-01-01T03:00:00Z"), TOKYO); // 日本時間 1/1 12:00
+  assert.equal(iso(ny.from), "2029-12-31T00:00:00.000Z");
+  // すべてのプリセットが選べる範囲に収まる
+  for (const p of CANDIDATE_PRESETS) {
+    const x = presetRange(p, now, TOKYO);
+    assert.equal(rangeErrorKey(x.from, x.to, now, TOKYO), null, p);
+  }
+});
+
+test("範囲の検証: 逆順・同じ・未来・7 日超・日付なし", () => {
+  const now = new Date("2030-01-02T10:15:00Z");
+  const at = (s) => new Date(s);
+  assert.equal(rangeErrorKey(at("2030-01-02T10:00:00Z"), at("2030-01-02T09:00:00Z"), now, TOKYO), "pcap.cand.badRange");
+  assert.equal(rangeErrorKey(at("2030-01-02T09:00:00Z"), at("2030-01-02T09:00:00Z"), now, TOKYO), "pcap.cand.badRange");
+  assert.equal(rangeErrorKey(at("2030-01-02T10:00:00Z"), at("2030-01-02T12:00:00Z"), now, TOKYO), "pcap.cand.future");
+  assert.equal(rangeErrorKey(at("2029-12-26T10:00:00Z"), at("2030-01-02T10:00:00Z"), now, TOKYO), "pcap.cand.tooOld");
+  assert.equal(rangeErrorKey(at("2029-12-26T11:00:00Z"), at("2030-01-02T11:00:00Z"), now, TOKYO), null);
+  assert.equal(rangeErrorKey(null, at("2030-01-02T11:00:00Z"), now, TOKYO), "pcap.cand.badDate");
+  for (const k of ["pcap.cand.badRange", "pcap.cand.future", "pcap.cand.tooOld", "pcap.cand.badDate"]) {
+    assert.ok(k in ja && k in en, k);
+  }
+});
+
+test("候補の判定は 2 種類（判定不可は無い）、プリセットと新しい文言のキーが ja/en にある", () => {
+  assert.deepEqual(Object.keys(CANDIDATE_LABEL_KEYS).sort(), ["candidate", "not_candidate"]);
+  assert.ok(!("pcap.cand.unknown" in ja) && !("pcap.cand.coverage" in ja));
+  for (const p of CANDIDATE_PRESETS) {
+    const k = `pcap.cand.preset.${p}`;
+    assert.ok(k in ja && k in en, k);
+  }
+  for (const k of ["pcap.cand.sessions", "pcap.cand.lagNote", "pcap.cand.rangeHint", "pcap.cand.offline",
+    "pcap.cand.rebooted", "pcap.cand.connectedNow"]) assert.ok(k in ja && k in en, k);
+  assert.match(ja["pcap.cand.help"], /Mist のクライアントセッションの記録で判定します/);
+  assert.match(ja["pcap.cand.help"], /数分の遅れ/);
+  assert.match(en["pcap.cand.help"], /Mist client session records/);
 });
 
 test("X-Settings-Key を付ける API の一覧（pcap の書き込みと既存の資格情報の書き込み）", () => {
@@ -179,8 +249,9 @@ test("キャプチャ用トークンは任意: 403 の中止理由は Helpdesk �
   assert.match(en["pcap.abort.forbidden"], /Helpdesk/);
   assert.equal(ja["pcap.block.noToken"], undefined);
   assert.match(ja["pcap.token.notConfigured"], /標準のトークン/);
-  assert.match(ja["pcap.cand.help"], /サイト全体で端末の記録が無い時間帯は判定に使いません/);
-  assert.match(en["pcap.cand.help"], /no client records anywhere in the site/);
+  // 44番の「サイト全体に端末の記録が無い時間は収集なし」の規則は 50番で廃止（Mist の記録で判定する）
+  assert.doesNotMatch(ja["pcap.cand.help"], /サイト全体で端末の記録が無い時間帯/);
+  assert.doesNotMatch(en["pcap.cand.help"], /no client records anywhere in the site/);
 });
 
 const tJa = (key, params = {}) => (ja[key] ?? key).replace(/\{(\w+)\}/g, (_m, k) => String(params[k] ?? ""));

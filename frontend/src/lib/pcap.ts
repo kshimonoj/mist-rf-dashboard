@@ -39,9 +39,10 @@ export function verdictStyle(verdict: string): VerdictStyle {
 // 要件2: 候補
 // ---------------------------------------------------------------------------
 
-export type CandidateVerdict = "candidate" | "not_candidate" | "unknown";
+/** 50番で判定不可（unknown）は無くなった（Mist のセッションの記録で判定するため） */
+export type CandidateVerdict = "candidate" | "not_candidate";
 
-/** 候補は既定でチェック、判定不可・候補でないは既定でチェックなし */
+/** 候補は既定でチェック、端末ありは既定でチェックなし */
 export function defaultChecked(verdict: string): boolean {
   return verdict === "candidate";
 }
@@ -49,21 +50,98 @@ export function defaultChecked(verdict: string): boolean {
 export const CANDIDATE_LABEL_KEYS: Record<CandidateVerdict, string> = {
   candidate: "pcap.cand.candidate",
   not_candidate: "pcap.cand.not_candidate",
-  unknown: "pcap.cand.unknown",
 };
 
+// ---------------------------------------------------------------------------
+// 要件2: 時間帯の選び方（日付 + 時。表示のタイムゾーンで解釈する）
+// ---------------------------------------------------------------------------
+
+/** さかのぼれる日数（バックエンドの LOOKBACK_DAYS と同じ） */
+export const LOOKBACK_DAYS = 7;
+const HOUR_MS = 3600_000;
+
+/** 表示のタイムゾーンでの日付（YYYY-MM-DD）と時（0〜23） */
+export interface ZonedHour {
+  date: string;
+  hour: number;
+}
+
+function zonedParts(d: Date, tz: string): { y: number; mo: number; d: number; h: number; mi: number; s: number } {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: tz, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit",
+  }).formatToParts(d);
+  const get = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
+  return { y: get("year"), mo: get("month"), d: get("day"), h: get("hour") % 24, mi: get("minute"), s: get("second") };
+}
+
+/** tz の UTC からのずれ（ミリ秒、東が正） */
+function tzOffsetMs(d: Date, tz: string): number {
+  const p = zonedParts(d, tz);
+  const asUtc = Date.UTC(p.y, p.mo - 1, p.d, p.h, p.mi, p.s);
+  return asUtc - Math.floor(d.getTime() / 1000) * 1000;
+}
+
+const pad2 = (n: number) => String(n).padStart(2, "0");
+
+/** 時刻を、表示のタイムゾーンの日付と時にする（分以下は切り捨て） */
+export function toZonedHour(d: Date, tz: string): ZonedHour {
+  const p = zonedParts(d, tz);
+  return { date: `${p.y}-${pad2(p.mo)}-${pad2(p.d)}`, hour: p.h };
+}
+
+/** 表示のタイムゾーンの「日付 + 時（正時）」を時刻にする。日付の形が違えば null */
+export function fromZonedHour(date: string, hour: number, tz: string): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!m || !Number.isInteger(hour) || hour < 0 || hour > 23) return null;
+  const guess = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), hour);
+  if (Number.isNaN(guess)) return null;
+  let t = guess - tzOffsetMs(new Date(guess), tz);
+  const off2 = tzOffsetMs(new Date(t), tz);
+  if (guess - off2 !== t) t = guess - off2; // 夏時間の切り替わりの前後
+  return new Date(t);
+}
+
 /**
- * 過去 24 時間の 1 時間単位の選択肢（ブラウザのローカル時刻で正時）。
- * 返すのは時刻の境界 25 個（古い順）。開始は先頭 24 個、終了は 2 個目以降から選ぶ。
- * 最後の境界は「現在の時間の終わり」（切り上げ）。バックエンドの window_limits と同じ範囲。
+ * 選べる範囲: 終わりは「現在の時間の終わり」（表示のタイムゾーンで正時に切り上げ）、始まりはその 7 日前。
  */
-export function hourBoundaries(now: Date): Date[] {
-  const upper = new Date(now.getTime());
-  upper.setMinutes(0, 0, 0);
-  if (upper.getTime() !== now.getTime()) upper.setHours(upper.getHours() + 1);
-  const out: Date[] = [];
-  for (let i = 24; i >= 0; i--) out.push(new Date(upper.getTime() - i * 3600_000));
-  return out;
+export function candidateRange(now: Date, tz: string): { lower: Date; upper: Date } {
+  const z = toZonedHour(now, tz);
+  const floor = fromZonedHour(z.date, z.hour, tz) ?? now;
+  const upper = floor.getTime() === now.getTime() ? floor : new Date(floor.getTime() + HOUR_MS);
+  return { lower: new Date(upper.getTime() - LOOKBACK_DAYS * 24 * HOUR_MS), upper };
+}
+
+export type CandidatePreset = "last1h" | "last3h" | "last24h" | "yesterdayWork" | "last7d";
+export const CANDIDATE_PRESETS: readonly CandidatePreset[] = ["last1h", "last3h", "last24h", "yesterdayWork", "last7d"];
+
+/** よく使う範囲。昨日の 9〜18 時は表示のタイムゾーンの昨日 */
+export function presetRange(preset: CandidatePreset, now: Date, tz: string): { from: Date; to: Date } {
+  const { upper } = candidateRange(now, tz);
+  const back = (h: number) => ({ from: new Date(upper.getTime() - h * HOUR_MS), to: upper });
+  switch (preset) {
+    case "last1h": return back(1);
+    case "last3h": return back(3);
+    case "last24h": return back(24);
+    case "last7d": return back(LOOKBACK_DAYS * 24);
+    case "yesterdayWork": {
+      const today = toZonedHour(now, tz).date;
+      // 今日の正午から 24 時間戻すと昨日（夏時間でも日付がずれない）
+      const noon = fromZonedHour(today, 12, tz) as Date;
+      const yday = toZonedHour(new Date(noon.getTime() - 24 * HOUR_MS), tz).date;
+      return { from: fromZonedHour(yday, 9, tz) as Date, to: fromZonedHour(yday, 18, tz) as Date };
+    }
+  }
+}
+
+/** 選んだ範囲が使えない理由（i18n キー）。使えれば null */
+export function rangeErrorKey(from: Date | null, to: Date | null, now: Date, tz: string): string | null {
+  if (!from || !to) return "pcap.cand.badDate";
+  const { lower, upper } = candidateRange(now, tz);
+  if (from.getTime() >= to.getTime()) return "pcap.cand.badRange";
+  if (to.getTime() > upper.getTime()) return "pcap.cand.future";
+  if (from.getTime() < lower.getTime()) return "pcap.cand.tooOld";
+  return null;
 }
 
 // ---------------------------------------------------------------------------

@@ -757,12 +757,27 @@ Helpdesk or higher permission is needed. Nothing is started, so nothing has to b
 ### Two ways to choose the APs
 
 1. **Whole site** — every AP of the selected site.
-2. **APs with no clients** — pick a time slot in the last 24 hours (in whole hours), list the APs
-   that had **no 5GHz clients** in it, and capture only the ones you check. The judgement uses the
-   collected client metrics in 10-minute buckets. An AP collected in less than half of the
-   buckets is shown as "cannot judge" and is not checked by default. Time slots with no client
-   records anywhere in the site are not used for the judgement, because then the collection
-   itself was not running.
+2. **APs with no clients** — pick a time slot **up to 7 days back** (in whole hours), list the APs
+   to which **no 5GHz client connected** in it, and capture only the ones you check.
+   - The judgement uses **the Mist cloud's client session records**, not the metrics this dashboard
+     collected. It does not depend on the polling interval, gaps or the Mac sleeping, so it works
+     for nights and empty hours too (there is no "cannot judge").
+   - Mist records a session when the client disconnects, and its search filters only by the
+     disconnect time. So the sessions that ended between the start of the slot and now are fetched,
+     and the ones whose **connect–disconnect span overlaps the slot** are counted (including
+     connections that started before it). Clients connected now are not sessions yet, so the
+     current Mist client list fills them in. An AP with no overlapping connection is a "candidate";
+     one or more makes it "has clients" (the count is shown).
+   - The AP list is the site's Mist AP list. An AP known to have been offline during the slot
+     (offline now, or booted inside the slot) gets a note.
+   - Mist records appear with a delay of a few minutes. When the slot ends close to now, the page
+     says so.
+   - Start and end are chosen with a date (calendar) and an hour (00–23). "Last 1 hour", "Last 3
+     hours", "Last 24 hours", "Yesterday 9:00–18:00" and "Last 7 days" are one click each. A
+     reversed range, future times and times more than 7 days ago cannot be chosen.
+   - One judgement normally calls the Mist API 3 times (AP list, client list, session search; the
+     search takes one more call per 1000 sessions). If any of them fails, the reason is shown
+     instead of an empty result.
 
 ### How a run works
 
