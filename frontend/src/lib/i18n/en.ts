@@ -50,6 +50,12 @@ export const en: Readonly<Record<string, string>> = {
   // ── common ──
   "common.download": "Download {format}",
   "common.reload": "Reload status",
+  "sites.err.rateLimited": "Could not load the site list because the Mist API rate limit was reached (HTTP 429). Wait a while and reload.",
+  "sites.err.auth": "Could not load the site list because the Mist API token was rejected. Check the token in the environment settings.",
+  "sites.err.unavailable": "Could not load the site list from the Mist API. Wait a while and reload.",
+  "sites.err.generic": "Could not load the site list. Check that the dashboard backend is running, then reload.",
+  "sites.retry": "Reload",
+  "sites.empty": "No sites",
   "common.close": "Close",
   "common.cancel": "Cancel",
   "common.loading": "Loading...",

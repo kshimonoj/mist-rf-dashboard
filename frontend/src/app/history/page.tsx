@@ -4,6 +4,7 @@ import { Download, RefreshCw, Trash2, FileDown, Camera, Eye, Map, History, Shiel
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import useSWR from "swr";
+import SiteListError from "@/app/components/SiteListError";
 import {
   fetchSnapshots, fetchLogs, fetchSites, fetchSiteAps, fetchSnapshotDbs, fetchClientList,
   getSnapshotDownloadUrl, getSnapshotDbDownloadUrl, getLogDownloadUrl, getLogFilteredDownloadUrl,
@@ -285,7 +286,7 @@ function CsvLogsTab() {
   const { data: logData, isLoading, mutate } = useSWR("log-files", fetchLogs);
   // fetchSnapshots: ap_metrics のメタデータ（site_count, ap_count, triggered_by）を補完
   const { data: snapshots } = useSWR<SnapshotInfo[]>("snapshots", fetchSnapshots);
-  const { data: sites } = useSWR<SiteInfo[]>("sites", fetchSites);
+  const { data: sites, error: sitesError, mutate: mutateSites } = useSWR<SiteInfo[]>("sites", fetchSites);
   const { data: aps } = useSWR<ApInfo[]>(
     selectedSiteId ? `site-aps-${selectedSiteId}` : null,
     () => fetchSiteAps(selectedSiteId),
@@ -468,6 +469,7 @@ function CsvLogsTab() {
                   <option key={s.id} value={s.id}>{s.name}</option>
                 ))}
               </select>
+              {!sites?.length && <SiteListError error={sitesError} onRetry={() => { void mutateSites(); }} className="mt-1 max-w-xs" />}
             </div>
             <div>
               <label className="block text-xs mb-1" style={{ color: "var(--text-muted)" }}>AP Filter</label>
@@ -501,6 +503,7 @@ function CsvLogsTab() {
                   <option key={s.id} value={s.id}>{s.name}</option>
                 ))}
               </select>
+              {!sites?.length && <SiteListError error={sitesError} onRetry={() => { void mutateSites(); }} className="mt-1 max-w-xs" />}
             </div>
             <div>
               <label className="block text-xs mb-1" style={{ color: "var(--text-muted)" }}>AP Filter</label>

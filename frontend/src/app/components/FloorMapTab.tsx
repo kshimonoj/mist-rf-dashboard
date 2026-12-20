@@ -3,6 +3,7 @@
 import { EyeOff } from "lucide-react";
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
+import SiteListError from "./SiteListError";
 import {
   fetchFloorMapSites,
   fetchFloorMaps,
@@ -301,7 +302,7 @@ function FloorMapTab({ snapshotSlot } = {}, ref) {
   const isSnapshot = snapshotSlot != null;
   const prefix = isSnapshot ? `snap${snapshotSlot}` : "live";
 
-  const { data: sites } = useSWR<SiteSimple[]>(
+  const { data: sites, error: sitesError, mutate: mutateSites } = useSWR<SiteSimple[]>(
     `${prefix}-floor-map-sites`,
     isSnapshot
       ? () => fetchSnapshotFloorMapSites(snapshotSlot!)
@@ -450,6 +451,7 @@ function FloorMapTab({ snapshotSlot } = {}, ref) {
               </option>
             ))}
           </select>
+          {!sites?.length && <SiteListError error={sitesError} onRetry={() => { void mutateSites(); }} className="mt-1 max-w-xs" />}
         </div>
 
         <div>

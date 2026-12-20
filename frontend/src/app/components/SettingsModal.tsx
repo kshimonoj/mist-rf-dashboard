@@ -8,6 +8,7 @@ import { useTimezone } from "@/app/providers";
 import { useI18n } from "@/app/i18n";
 import EnvironmentsSection from "./EnvironmentsSection";
 import ModalShell from "./ModalShell";
+import SiteListError from "./SiteListError";
 
 interface SettingsButtonProps {
   /** ドロップダウンのメニュー項目として表示する(ボタン枠なしの全幅・左寄せ) */
@@ -47,7 +48,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   const { setTimezone: setGlobalTimezone } = useTimezone();
   const { t } = useI18n();
   const { data, mutate } = useSWR("settings", fetchSettings);
-  const { data: allSites } = useSWR("all-sites", fetchAllSites);
+  const { data: allSites, error: allSitesError, mutate: mutateAllSites } = useSWR("all-sites", fetchAllSites);
 
   const [pollInterval, setPollInterval] = useState<number | "">(data?.polling_interval_seconds ?? "");
   const [logInterval, setLogInterval] = useState<number | "">(data?.log_interval_minutes ?? "");
@@ -410,7 +411,9 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                 maxHeight: "180px",
               }}
             >
-              {!allSites ? (
+              {!allSites && allSitesError ? (
+                <SiteListError error={allSitesError} onRetry={() => { void mutateAllSites(); }} className="p-3" />
+              ) : !allSites ? (
                 <p className="text-xs font-mono p-3 text-center" style={{ color: "var(--text-muted)" }}>
                   Loading...
                 </p>

@@ -4,6 +4,7 @@ import { Wifi, WifiOff, Activity } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
+import SiteListError from "@/app/components/SiteListError";
 import { fetchSites, SiteInfo } from "@/lib/api";
 import { resolveHomeTab } from "@/lib/nav";
 import { useMask } from "./providers";
@@ -102,7 +103,7 @@ export default function HomePage() {
     return () => registerFloorMapRows(null);
   }, [registerFloorMapRows]);
 
-  const { data: sites, isLoading } = useSWR<SiteInfo[]>(
+  const { data: sites, isLoading, error: sitesError, mutate: mutateSites } = useSWR<SiteInfo[]>(
     "sites",
     () => fetchSites().then((d) => { setLastUpdated(new Date()); return d; }),
     { refreshInterval: 300000 }
@@ -178,6 +179,12 @@ export default function HomePage() {
             {sites.map((site) => (
               <SiteCard key={site.id} site={site} />
             ))}
+          </div>
+        )}
+
+        {!isLoading && !sites && sitesError && (
+          <div className="flex justify-center py-20">
+            <SiteListError error={sitesError} onRetry={() => { void mutateSites(); }} />
           </div>
         )}
 

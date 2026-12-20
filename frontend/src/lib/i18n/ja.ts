@@ -51,6 +51,12 @@ export const ja: Readonly<Record<string, string>> = {
   // ── 共通 ──
   "common.download": "{format} ダウンロード",
   "common.reload": "状態を再取得",
+  "sites.err.rateLimited": "Mist API の呼び出し回数の上限に達したため、サイト一覧を取得できませんでした（HTTP 429）。しばらく待ってから再読み込みしてください。",
+  "sites.err.auth": "Mist API のトークンが拒否されたため、サイト一覧を取得できませんでした。環境設定のトークンを確認してください。",
+  "sites.err.unavailable": "Mist API からサイト一覧を取得できませんでした。しばらく待ってから再読み込みしてください。",
+  "sites.err.generic": "サイト一覧を取得できませんでした。ダッシュボードのバックエンドが動いているか確認し、再読み込みしてください。",
+  "sites.retry": "再読み込み",
+  "sites.empty": "サイトがありません",
   "common.close": "閉じる",
   "common.cancel": "キャンセル",
   "common.loading": "読み込み中...",

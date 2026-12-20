@@ -18,6 +18,7 @@ import useSWR from "swr";
 import DataTable, { DataTableColumn } from "@/app/components/DataTable";
 import DownloadLink from "@/app/components/DownloadLink";
 import Dropdown from "@/app/components/Dropdown";
+import SiteListError from "@/app/components/SiteListError";
 import { useI18n } from "@/app/i18n";
 import { useMask, useTimezone } from "@/app/providers";
 import {
@@ -210,15 +211,29 @@ function CaptureTokenCard({ onChanged }: { onChanged: () => void }) {
 // サイト選択（既存の Dropdown）
 // ---------------------------------------------------------------------------
 
+/** サイト一覧の状態（読み込み中・取得失敗・再読み込み）。取得できないときに空の枠だけを出さないため */
+interface SiteListState {
+  loading: boolean;
+  error: unknown;
+  retry: () => void;
+}
+
 function SiteDropdown({
-  sites, value, onChange,
-}: { sites: SiteInfo[]; value: string; onChange: (id: string) => void }) {
+  sites, value, onChange, state,
+}: { sites: SiteInfo[]; value: string; onChange: (id: string) => void; state: SiteListState }) {
   const { t } = useI18n();
   const current = sites.find((s) => s.id === value);
   return (
     <Dropdown label={current ? current.name : t("pcap.selectSite")} align="left">
       {(close) => (
         <div className="py-1 max-h-80 overflow-y-auto min-w-[16rem]">
+          {sites.length === 0 && (
+            <div className="px-3 py-2 text-xs" style={{ color: "var(--text-muted)" }}>
+              {state.error ? (
+                <SiteListError error={state.error} alert={false} onRetry={() => { state.retry(); close(); }} />
+              ) : state.loading ? t("common.loading") : t("sites.empty")}
+            </div>
+          )}
           {sites.map((s) => (
             <button
               key={s.id}
@@ -402,9 +417,10 @@ function CandidatePicker({
 // ---------------------------------------------------------------------------
 
 function RunForm({
-  sites, activeRun, onStarted,
+  sites, siteState, activeRun, onStarted,
 }: {
   sites: SiteInfo[];
+  siteState: SiteListState;
   activeRun: PcapRunInfo | null;
   onStarted: (runId: string) => void;
 }) {
@@ -477,7 +493,8 @@ function RunForm({
       <div className="flex flex-wrap items-end gap-4 text-xs" style={{ color: "var(--text-secondary)" }}>
         <div className="flex flex-col gap-1">
           {t("pcap.site")}
-          <SiteDropdown sites={sites} value={siteId} onChange={setSiteId} />
+          <SiteDropdown sites={sites} value={siteId} onChange={setSiteId} state={siteState} />
+          {sites.length === 0 && <SiteListError error={siteState.error} onRetry={siteState.retry} />}
         </div>
         <label className="flex flex-col gap-1">
           {t("pcap.seconds", { min: SECONDS_MIN, max: SECONDS_MAX })}
@@ -846,7 +863,11 @@ function RunHistory({
 export default function PcapPage() {
   const { t } = useI18n();
   const { masked } = useMask();
-  const { data: sites } = useSWR<SiteInfo[]>("sites", fetchSites);
+  const { data: sites, error: sitesError, isLoading: sitesLoading, mutate: mutateSites } =
+    useSWR<SiteInfo[]>("sites", fetchSites);
+  const siteState: SiteListState = {
+    loading: sitesLoading, error: sitesError, retry: () => { void mutateSites(); },
+  };
   const { data: token, mutate: mutateToken } = useSWR("pcap-capture-token", fetchPcapCaptureToken);
   const { data: runsResp, mutate: mutateRuns } = useSWR("pcap-runs", fetchPcapRuns, { refreshInterval: 5000 });
   const runs = useMemo(() => runsResp?.items ?? [], [runsResp]);
@@ -890,6 +911,7 @@ export default function PcapPage() {
 
       <RunForm
         sites={sites ?? []}
+        siteState={siteState}
         activeRun={activeRun}
         onStarted={onStarted}
       />

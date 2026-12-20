@@ -888,7 +888,8 @@ export default function HangApPage() {
               style={{ borderColor: "var(--chart-grid)", backgroundColor: "var(--bg-primary)", color: "var(--text-primary)" }}
             />
           </label>
-          <label className="text-xs" style={{ color: "var(--text-muted)" }}>
+          {/* label で囲むと、外側クリック用の覆いへのクリックがボタンに転送されて閉じなくなる */}
+          <div className="text-xs" style={{ color: "var(--text-muted)" }}>
             {t("hangap.site")}
             <SiteSelect
               sites={logSites?.sites}
@@ -897,7 +898,7 @@ export default function HangApPage() {
               onChange={setSiteSelection}
               onRefresh={() => mutateSites(fetchHangapLogSites(true))}
             />
-          </label>
+          </div>
           <button
             onClick={handleRun}
             disabled={running || starting || !siteReady}

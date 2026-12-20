@@ -8,6 +8,19 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
+
+class MistApiError(Exception):
+    """strict=True の呼び出しで Mist API が失敗したとき（空の結果と区別するため）。
+
+    status: Mist の HTTP ステータス。通信エラーは None。429 は再試行しても上限が解けなかったもの。
+    """
+
+    def __init__(self, status: Optional[int], path: str):
+        self.status = status
+        self.path = path
+        # path には org_id などが入るので、メッセージには含めない（属性でだけ持つ）
+        super().__init__(f"Mist API error ({status if status is not None else 'network'})")
+
 RADIO_KEYWORDS = ["radio", "rf_template", "band_24", "band_5", "band_6",
                   "channel", "tx_power", "bandwidth", "antenna_gain"]
 
@@ -117,34 +130,52 @@ class MistClient:
         self.org_id = cred["org_id"]
         self.headers = {"Authorization": f"Token {cred['token']}"}
 
-    async def _request(self, url: str, params: Optional[dict] = None) -> dict | list:
+    async def _request(self, url: str, params: Optional[dict] = None, strict: bool = False) -> dict | list:
+        """GET して JSON を返す。失敗時は既定で [] を返す（ポーリング用）。
+
+        strict=True なら失敗を MistApiError で知らせる。画面の選択肢（サイト一覧など）は
+        「0 件」と「取得できなかった」を区別しないと、空の一覧を正しい結果として出してしまう。
+        """
+        path = urlsplit(url).path
+        last_status: Optional[int] = None
         for attempt in range(3):
             async with httpx.AsyncClient(timeout=30.0) as client:
                 try:
                     resp = await client.get(url, headers=self.headers, params=params)
                     if resp.status_code == 429:
+                        last_status = 429
                         wait = 2 ** attempt
                         logger.warning(f"Rate limited on {url}, retrying in {wait}s")
                         await asyncio.sleep(wait)
                         continue
                     if resp.status_code in (401, 403):
                         logger.error(f"Auth error {resp.status_code} on {url}")
+                        if strict:
+                            raise MistApiError(resp.status_code, path)
                         return []
                     if resp.status_code == 404:
                         # リトライしても結果は変わらないので即座に諦める
                         logger.warning(f"Not found (404) on {url}")
+                        if strict:
+                            raise MistApiError(404, path)
                         return []
                     resp.raise_for_status()
                     return resp.json()
                 except httpx.HTTPError as e:
+                    last_status = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else None
                     if attempt == 2:
                         logger.error(f"HTTP error on {url}: {e}")
+                        if strict:
+                            raise MistApiError(last_status, path) from None
                         return []
                     await asyncio.sleep(2 ** attempt)
+        # 429 が 3 回続いた（呼び出し回数の上限が解けなかった）
+        if strict:
+            raise MistApiError(last_status, path)
         return []
 
-    async def _get(self, path: str, params: Optional[dict] = None) -> dict | list:
-        return await self._request(f"{self.base_url}{path}", params)
+    async def _get(self, path: str, params: Optional[dict] = None, strict: bool = False) -> dict | list:
+        return await self._request(f"{self.base_url}{path}", params, strict=strict)
 
     async def _get_by_next(self, next_path: str) -> dict | list:
         """レスポンスの `next` フィールド（ホスト以下の絶対パス+クエリ文字列）でGETする。
@@ -182,8 +213,8 @@ class MistClient:
                     await asyncio.sleep(2 ** attempt)
         return {"data": [], "total": 0}
 
-    async def get_sites(self, org_id: str) -> list[dict]:
-        result = await self._get(f"/orgs/{org_id}/sites")
+    async def get_sites(self, org_id: str, strict: bool = False) -> list[dict]:
+        result = await self._get(f"/orgs/{org_id}/sites", strict=strict)
         return result if isinstance(result, list) else []
 
     async def get_site_devices(self, site_id: str) -> list[dict]:
@@ -206,8 +237,8 @@ class MistClient:
             page += 1
         return devices
 
-    async def get_site_devices_stats(self, site_id: str) -> list[dict]:
-        result = await self._get(f"/sites/{site_id}/stats/devices", params={"type": "ap"})
+    async def get_site_devices_stats(self, site_id: str, strict: bool = False) -> list[dict]:
+        result = await self._get(f"/sites/{site_id}/stats/devices", params={"type": "ap"}, strict=strict)
         if isinstance(result, list):
             return result
         if isinstance(result, dict) and "results" in result:

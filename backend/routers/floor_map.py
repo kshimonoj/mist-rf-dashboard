@@ -5,7 +5,8 @@ import httpx
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 
-from mist.client import MistClient
+from mist.client import MistApiError, MistClient
+from routers.sites import mist_http_error
 
 router = APIRouter(prefix="/api/floor-map")
 
@@ -14,7 +15,10 @@ router = APIRouter(prefix="/api/floor-map")
 async def get_sites() -> list[dict[str, Any]]:
     client = MistClient()
     org_id = client.org_id
-    sites = await client.get_sites(org_id)
+    try:
+        sites = await client.get_sites(org_id, strict=True)
+    except MistApiError as e:
+        raise mist_http_error(e) from None
     return [{"id": s.get("id", ""), "name": s.get("name", "")} for s in (sites or [])]
 
 

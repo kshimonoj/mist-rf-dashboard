@@ -20,16 +20,32 @@ function maskedDetail(detail: string | undefined): string | undefined {
 /** HTTP ステータスを持つエラー（401 / 403 を画面で言い分けるため） */
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  /** バックエンドの detail.code（あれば）。画面が文を選ぶのに使う */
+  code?: string;
+  constructor(message: string, status: number, code?: string) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.code = code;
   }
 }
 
 async function apiFetch<T>(path: string): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`);
-  if (!res.ok) throw new Error(`API error ${res.status}: ${path}`);
+  if (!res.ok) {
+    // detail が { code, message } ならそれを持たせる（例: Mist の 429 を「サイト 0 件」と区別する）
+    let code: string | undefined;
+    let message: string | undefined;
+    try {
+      const detail = (await res.json())?.detail;
+      if (typeof detail === "string") message = detail;
+      else if (detail && typeof detail === "object") {
+        if (typeof detail.code === "string") code = detail.code;
+        if (typeof detail.message === "string") message = detail.message;
+      }
+    } catch { /* 本文が JSON でない */ }
+    throw new ApiError(maskedDetail(message) ?? `API error ${res.status}: ${path}`, res.status, code);
+  }
   return maskedJson<T>(res);
 }
 
