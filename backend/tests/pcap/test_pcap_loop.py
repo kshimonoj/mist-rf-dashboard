@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import time
 from typing import Optional
 
 import pytest
@@ -39,6 +40,7 @@ class LoopFake(FakeApi):
         super().__init__([], self._frames)
         self.boot_at = {A: clock.t - 50000, B: clock.t - 50000}
         self.down_until = {A: 0.0, B: 0.0}
+        self.down_start = {A: 0.0, B: 0.0}
         self.channel_at = {A: 0.0, B: 0.0}
         self.never_up: set[str] = set()
         self.ignore_restarts: dict[str, int] = {}
@@ -71,8 +73,10 @@ class LoopFake(FakeApi):
         t = self.clock.t
         rmac, ch, _f = RADIO[m]
         down = t < self.down_until[m] or m in self.never_up
+        # Mist の統計は約 60 秒ごと。接続中は last_seen が（再起動しなくても）進み、落ちている間は止まる
+        last_seen = int(self.down_start[m] if down else t // 60 * 60)
         return {"id": f"00000000-0000-0000-1000-{m}", "mac": m, "name": f"AP-{m[-1]}",
-                "model": self.models.get(m, "APX"),
+                "model": self.models.get(m, "APX"), "last_seen": last_seen,
                 "status": "disconnected" if down else "connected",
                 "uptime": max(0, int(t - self.boot_at[m])) if not down else None,
                 "radio_stat": {"band_5": {"channel": ch if (not down and t >= self.channel_at[m]) else 0,
@@ -95,15 +99,21 @@ class LoopFake(FakeApi):
         if self.restart_script:
             r = self.restart_script.pop(0)
             if r.code != 200:
+                if getattr(r, "_applied", False):  # 応答は通信エラーだが、命令は届いて再起動した
+                    self._apply_restart(m)
                 return r
         if self.ignore_restarts.get(m, 0) > 0:
             self.ignore_restarts[m] -= 1
             return Resp(200, {})
+        self._apply_restart(m)
+        return Resp(200, {})
+
+    def _apply_restart(self, m):
         t = self.clock.t
+        self.down_start[m] = t
         self.down_until[m] = t + self.boot_seconds
         self.boot_at[m] = t + self.boot_seconds
         self.channel_at[m] = t + self.boot_seconds + self.channel_delay
-        return Resp(200, {})
 
     def device_models(self):
         self.calls.append(("MODELS",))
@@ -157,7 +167,7 @@ class LoopFake(FakeApi):
         return super().capture_status(site_id)
 
 
-def make_runner(pcap_db, tmp_path, api, clock, max_hours=24, max_cycles=None, on_wait=None):
+def make_runner(pcap_db, tmp_path, api, clock, max_hours=24, max_cycles=None, on_wait=None, **extra):
     from models import PcapLoop
     lid = "a" * 32
     db = pcap_db()
@@ -174,7 +184,8 @@ def make_runner(pcap_db, tmp_path, api, clock, max_hours=24, max_cycles=None, on
         return holder["r"].cancel_event.is_set()
 
     r = L.LoopRunner(api, lid, SITE, max_hours, max_cycles, pcap_dir=str(tmp_path), wait=wait,
-                     sleep=lambda s: None, clock=clock, url_wait_seconds=5, url_poll_seconds=1)
+                     sleep=lambda s: None, clock=clock, url_wait_seconds=5, url_poll_seconds=1,
+                     download_retry_delays=(0.0, 0.0, 0.0, 0.0), **extra)
     holder["r"] = r
     return r, lid
 
@@ -197,6 +208,8 @@ def cycles(factory, lid):
         return [{"no": c.cycle_no, "status": c.status, "error": c.error, "files_kept": c.files_kept,
                  "counts": store.loads(c.counts_json, {}), "recaps": store.loads(c.recaptures_json, []),
                  "resent": store.loads(c.resent_ap_macs, []), "restart": c.restart_sent_at,
+                 "resent_detail": store.loads(c.resent_detail, []), "retries": c.retries,
+                 "redone": c.capture_redone,
                  "up": c.all_up_at, "cap_start": c.capture_started_at, "cap_end": c.capture_ended_at,
                  "run": c.pcap_run_id}
                 for c in db.query(PcapLoopCycle).filter(PcapLoopCycle.loop_id == lid)
@@ -1080,3 +1093,302 @@ def test_api_start_failure_releases_site_and_marks_loop_failed(client, monkeypat
     finally:
         db.close()
     assert fake.restarts == []
+
+
+# ---------------------------------------------------------------------------
+# 49番: 一時的な通信エラーのやり直し・再起動の再送の見直し
+# ---------------------------------------------------------------------------
+
+import logging  # noqa: E402
+
+from pcap.mist_api import DownloadError  # noqa: E402
+
+
+def _transient(n=1):
+    return [DownloadError("download failed: ConnectError", transient=True) for _ in range(n)]
+
+
+def test_evidence_unit_last_seen_heartbeat_is_not_evidence():
+    ev = L.RebootEvidence(pre_uptime=5000, last_seen=1000)
+    # 接続中の AP は、再起動しなくても last_seen が約 60 秒ごとに進む。進んだだけでは証拠にしない
+    for i, ls in enumerate((1060, 1120, 1180, 1240)):
+        ev.observe({"status": "connected", "uptime": 5000 + 60 * (i + 1), "last_seen": ls}, 60.0 * (i + 1))
+    assert not ev.any
+    # 統計が途切れた（連続した値が 150 秒以上離れた）
+    ev.observe({"status": "connected", "uptime": 5400, "last_seen": 1240 + L.LAST_SEEN_GAP_SECONDS}, 300.0)
+    assert ev.last_seen_gap and not ev.disconnect and not ev.uptime
+
+
+def test_evidence_unit_disconnect_and_uptime():
+    ev = L.RebootEvidence(pre_uptime=5000)
+    ev.observe({"status": "disconnected"}, 20.0)
+    assert ev.as_dict() == {"disconnect": True, "uptime": False, "last_seen_gap": False}
+    ev2 = L.RebootEvidence(pre_uptime=5000)
+    ev2.observe({"status": "connected", "uptime": 90}, 120.0)  # 送信からの経過より小さい
+    assert ev2.uptime and not ev2.disconnect
+    ev3 = L.RebootEvidence(pre_uptime=100)
+    ev3.observe({"status": "connected", "uptime": 150}, 300.0)  # 経過より小さいが、再起動前より大きい = 再起動していない
+    assert not ev3.any
+    ev3.observe({}, 320.0)  # 統計に載っていない AP は何も判断しない
+    assert not ev3.any
+    ev3.observe({"uptime": 500}, 330.0)  # status が無い統計は切断とみなさない
+    assert not ev3.disconnect
+
+
+def test_resend_only_after_6_minutes_with_evidence_recorded(pcap_db, tmp_path):
+    clock = Clock()
+    api = LoopFake(clock)
+    api.ignore_restarts = {A: 1}  # 1 回目の restart が効かない（切断もしない）
+    r, lid = make_runner(pcap_db, tmp_path, api, clock, max_cycles=1)
+    t0 = clock.t
+    r.run()
+    c = cycles(pcap_db, lid)[0]
+    assert api.restarts == [A, B, A] and c["resent"] == [A]
+    d = c["resent_detail"][0]
+    assert d["ap_mac"] == A and L.RESEND_AFTER_SECONDS == 360
+    assert 360 <= d["at_seconds"] < 360 + 2 * L.BOOT_POLL_SECONDS
+    assert d["evidence"] == {"disconnect": False, "uptime": False, "last_seen_gap": False}
+    assert d["post_unknown"] is False
+    assert clock.t - t0 > 360
+
+
+def test_no_resend_when_uptime_shows_reboot_even_if_never_seen_disconnected(pcap_db, tmp_path):
+    """切断を観測できないほど速く戻った AP（uptime は小さい）に、再起動を再送しない。"""
+    clock = Clock()
+    api = LoopFake(clock)
+    api.boot_seconds = 5  # 最初の確認（20 秒後）までに戻り、切断を観測できない
+    api.channel_delay = 500  # 5GHz のチャネルが付くのが 6 分より遅い（起動待ちが 6 分を超える）
+    r, lid = make_runner(pcap_db, tmp_path, api, clock, max_cycles=1)
+    r.run()
+    assert loop_row(pcap_db, lid)["status"] == "completed"
+    assert api.restarts == [A, B]
+    assert cycles(pcap_db, lid)[0]["resent"] == []
+
+
+def test_no_resend_when_disconnect_was_observed(pcap_db, tmp_path):
+    """切断を観測した AP は、戻りが遅くても（6 分を超えても）再送しない。"""
+    clock = Clock()
+    api = LoopFake(clock)
+    api.boot_seconds = 420
+    r, lid = make_runner(pcap_db, tmp_path, api, clock, max_cycles=1)
+    r.run()
+    assert loop_row(pcap_db, lid)["status"] == "completed"
+    assert api.restarts == [A, B]
+
+
+def test_restart_post_unknown_is_not_resent_immediately_and_not_at_all_if_it_took_effect(pcap_db, tmp_path):
+    """POST の結果が不明（通信エラー）でも、すぐには再送しない。実際に再起動していれば再送しない。"""
+    clock = Clock()
+    api = LoopFake(clock)
+    resp = Resp(-1, None, "ReadTimeout")
+    resp._applied = True
+    api.restart_script = [resp]
+    r, lid = make_runner(pcap_db, tmp_path, api, clock, max_cycles=1)
+    r.run()
+    assert loop_row(pcap_db, lid)["status"] == "completed"
+    assert api.restarts == [A, B]  # 結果不明の A にも再送していない
+    assert cycles(pcap_db, lid)[0]["resent"] == []
+
+
+def test_restart_post_unknown_and_not_applied_is_resent_after_6_minutes_with_reason(pcap_db, tmp_path):
+    clock = Clock()
+    api = LoopFake(clock)
+    api.restart_script = [Resp(-1, None, "ConnectError")]  # 命令は届いていない
+    seen = []
+
+    def on_wait(runner, sec):
+        seen.append((clock.t, len(api.restarts)))
+    r, lid = make_runner(pcap_db, tmp_path, api, clock, max_cycles=1, on_wait=on_wait)
+    t0 = clock.t
+    r.run()
+    c = cycles(pcap_db, lid)[0]
+    assert loop_row(pcap_db, lid)["status"] == "completed"
+    assert api.restarts == [A, B, A]
+    d = c["resent_detail"][0]
+    assert d["ap_mac"] == A and d["post_unknown"] is True and d["at_seconds"] >= 360
+    assert not any(d["evidence"].values())
+    # 6 分より前には再送していない
+    assert all(n == 2 for t, n in seen if t - t0 < 360)
+
+
+def test_restart_400_stops_and_is_not_treated_as_unknown(pcap_db, tmp_path):
+    clock = Clock()
+    api = LoopFake(clock)
+    api.restart_script = [Resp(400, {"detail": "bad"})]
+    r, lid = make_runner(pcap_db, tmp_path, api, clock, max_cycles=1)
+    r.run()
+    row = loop_row(pcap_db, lid)
+    assert row["stop_code"] == "restart_failed" and row["detail"]["http"] == 400
+    assert api.restarts == [A]
+
+
+def test_download_transient_errors_recover_within_cycle_and_refetch_url(pcap_db, tmp_path, caplog):
+    clock = Clock()
+    api = LoopFake(clock)
+    api.download_errors = [DownloadError("download failed: ConnectError", True),
+                           DownloadError("download failed: HTTP 503", True)]
+    r, lid = make_runner(pcap_db, tmp_path, api, clock, max_cycles=1)
+    with caplog.at_level(logging.WARNING):
+        r.run()
+    c = cycles(pcap_db, lid)[0]
+    assert c["status"] == "passed" and c["redone"] == 0 and c["retries"] == 2
+    assert api.count("POST") == 1  # キャプチャは打ち直していない
+    assert api.count("DOWNLOAD") == 3
+    assert api.count("LIST") >= 3  # やり直すたびに一覧から pcap_url を取り直す
+    text = caplog.text
+    assert "retry download 1/4" in text and "retry download 2/4" in text
+    assert "FAKEJWT" not in text and "jwt=" not in text
+
+
+def test_download_all_retries_fail_then_capture_is_redone_once_and_recovers(pcap_db, tmp_path):
+    clock = Clock()
+    api = LoopFake(clock)
+    api.download_errors = _transient(5)  # 1 + やり直し 4 回 = 最初のキャプチャは取れない
+    r, lid = make_runner(pcap_db, tmp_path, api, clock, max_cycles=1)
+    r.run()
+    c = cycles(pcap_db, lid)[0]
+    row = loop_row(pcap_db, lid)
+    assert c["status"] == "passed" and c["redone"] == 1 and c["retries"] == 4 + 1
+    assert row["status"] == "completed" and row["cycles_done"] == 1
+    assert api.count("POST") == 2 and api.count("DELETE") >= 2  # 打ち直しても、停止は毎回行う
+    assert api.running is None
+    assert {m: v["count"] for m, v in c["counts"].items()} == {A: 1, B: 1}
+
+
+def test_unmeasured_cycle_continues_and_never_counts_as_detection(pcap_db, tmp_path):
+    clock = Clock()
+    api = LoopFake(clock, silent={A}, silent_alone={A})  # A は 0 件のはずの AP
+    api.download_error_fn = lambda: _transient()[0] if len(api.restarts) <= 2 else None  # 1 周目はずっと失敗
+    r, lid = make_runner(pcap_db, tmp_path, api, clock, max_cycles=1)
+    r.run()
+    cs = cycles(pcap_db, lid)
+    row = loop_row(pcap_db, lid)
+    assert cs[0]["status"] == "unmeasured" and cs[0]["error"] == "comm_error" and cs[0]["redone"] == 1
+    assert cs[0]["files_kept"] == 0 and not run_dir_exists(tmp_path, cs[0]["run"])
+    assert row["detected"] == [] and row["cycles_done"] <= 1
+    assert row["stop_code"] != "comm_errors" and api.running is None
+
+
+def test_unmeasured_recapture_keeps_the_zero_count_evidence(pcap_db, tmp_path):
+    """本キャプチャで 0 件の AP があり、再キャプチャが通信エラーで未計測になっても、0 件の記録とファイルは残す。"""
+    clock = Clock()
+    api = LoopFake(clock, silent={A}, silent_alone={A})
+    # 本キャプチャのダウンロードは通り、再キャプチャ（2 回目の POST 以降）のダウンロードだけが失敗する
+    api.download_error_fn = lambda: _transient()[0] if api.count("POST") >= 2 else None
+    r, lid = make_runner(pcap_db, tmp_path, api, clock, max_cycles=1, max_unmeasured=1)
+    r.run()
+    c = cycles(pcap_db, lid)[0]
+    row = loop_row(pcap_db, lid)
+    assert c["status"] == "unmeasured" and c["counts"][A]["count"] == 0 and c["counts"][A]["recaptured"] is False
+    assert c["files_kept"] == 1 and run_dir_exists(tmp_path, c["run"])
+    assert row["detected"] == [] and row["stop_code"] == "comm_errors" and api.running is None
+
+
+def test_three_unmeasured_cycles_in_a_row_stop_the_loop(pcap_db, tmp_path):
+    clock = Clock()
+    api = LoopFake(clock)
+    api.download_error_fn = lambda: _transient()[0]
+    r, lid = make_runner(pcap_db, tmp_path, api, clock)
+    r.run()
+    row = loop_row(pcap_db, lid)
+    cs = cycles(pcap_db, lid)
+    assert [c["status"] for c in cs] == ["unmeasured"] * 3
+    assert row["status"] == "failed" and row["stop_code"] == "comm_errors"
+    assert row["detail"]["consecutive"] == 3 and row["detected"] == []
+    assert api.running is None and row["detail"]["own_capture_running"] is False
+
+
+def test_unmeasured_limit_is_configurable(pcap_db, tmp_path):
+    clock = Clock()
+    api = LoopFake(clock)
+    api.download_error_fn = lambda: _transient()[0]
+    r, lid = make_runner(pcap_db, tmp_path, api, clock, max_unmeasured=2)
+    r.run()
+    assert [c["status"] for c in cycles(pcap_db, lid)] == ["unmeasured"] * 2
+    assert loop_row(pcap_db, lid)["detail"]["consecutive"] == 2
+
+
+def test_success_resets_the_unmeasured_count(pcap_db, tmp_path):
+    clock = Clock()
+    api = LoopFake(clock)
+    # 周回（再起動の回数 / 2）が 1, 3, 4 の周回だけ失敗: 未計測・合格・未計測・未計測・合格
+    api.download_error_fn = lambda: _transient()[0] if (len(api.restarts) // 2) in (1, 3, 4) else None
+    r, lid = make_runner(pcap_db, tmp_path, api, clock, max_cycles=2)
+    r.run()
+    cs = cycles(pcap_db, lid)
+    assert [c["status"] for c in cs] == ["unmeasured", "passed", "unmeasured", "unmeasured", "passed"]
+    row = loop_row(pcap_db, lid)
+    assert row["status"] == "completed" and row["stop_code"] == "max_cycles" and row["cycles_done"] == 2
+
+
+def test_non_transient_download_error_is_not_retried_and_stops_as_capture_failed(pcap_db, tmp_path):
+    clock = Clock()
+    api = LoopFake(clock)
+    api.download_error_fn = lambda: DownloadError("download failed: HTTP 403", transient=False)
+    r, lid = make_runner(pcap_db, tmp_path, api, clock, max_cycles=1)
+    r.run()
+    row = loop_row(pcap_db, lid)
+    assert row["stop_code"] == "capture_failed"
+    assert api.count("DOWNLOAD") == 1 and api.count("POST") == 1  # やり直しも打ち直しもしない
+
+
+def test_capture_start_post_unknown_is_verified_by_get_before_redo(pcap_db, tmp_path):
+    """起動の POST の結果が不明（実際は起動していた）。GET で自分のキャプチャと確かめて止めてから打ち直す。"""
+    clock = Clock()
+    api = LoopFake(clock)
+    resp = Resp(-1, None, "ReadTimeout")
+
+    # POST が通信エラーで返るが、サーバ側では自分のキャプチャが動いている
+    resp._side_effect_running = {"id": "x", "aps": [A, B], "timestamp": time.time()}
+    api.start_script = [resp]
+    r, lid = make_runner(pcap_db, tmp_path, api, clock, max_cycles=1)
+    r.run()
+    c = cycles(pcap_db, lid)[0]
+    assert c["status"] == "passed" and c["redone"] == 1
+    posts = [x for x in api.calls if x[0] == "POST"]
+    assert len(posts) == 2  # 盲目的な再送ではなく、確かめた後の打ち直し 1 回だけ
+    # 2 回目の POST の前に、動いていた自分のキャプチャを DELETE している
+    idx = [i for i, x in enumerate(api.calls) if x[0] in ("POST", "DELETE")]
+    kinds = [api.calls[i][0] for i in idx]
+    assert kinds[:3] == ["POST", "DELETE", "POST"]
+    assert api.running is None
+
+
+def test_capture_status_check_network_error_is_redone_not_stopped(pcap_db, tmp_path):
+    clock = Clock()
+    api = LoopFake(clock)
+    # 周回の事前確認は通り、キャプチャ runner の事前確認だけが通信エラー
+    api.status_script = [Resp(200, {}), Resp(-1, None, "ConnectError")]
+    r, lid = make_runner(pcap_db, tmp_path, api, clock, max_cycles=1)
+    r.run()
+    c = cycles(pcap_db, lid)[0]
+    assert c["status"] == "passed" and c["redone"] == 1
+    assert api.count("POST") == 1
+
+
+def test_forbidden_capture_is_not_redone(pcap_db, tmp_path):
+    clock = Clock()
+    api = LoopFake(clock)
+    api.status_script = [Resp(200, {}), Resp(403, {"detail": "no"})]
+    r, lid = make_runner(pcap_db, tmp_path, api, clock, max_cycles=1)
+    r.run()
+    assert loop_row(pcap_db, lid)["stop_code"] == "capture_forbidden"
+    assert api.count("POST") == 0
+
+
+def test_api_exposes_retries_resent_evidence_and_unmeasured(client):
+    c, fake, gate, _m = client
+    fake.ignore_restarts = {A: 1}
+    gate.set()
+    r = c.post("/api/pcap/loops", json={"site_id": SITE, "confirm": True, "max_cycles": 1, "max_unmeasured": 2})
+    assert r.status_code == 202 and r.json()["max_unmeasured"] == 2
+    done = _wait_loop(c, r.json()["loop_id"])
+    assert done["max_unmeasured"] == 2
+    cyc = done["cycles"][0]
+    assert cyc["retries"] == 0 and cyc["capture_redone"] is False
+    assert cyc["resent"][0]["ap_mac"] == A and cyc["resent"][0]["at_seconds"] >= 360
+    assert cyc["resent"][0]["evidence"] == {"disconnect": False, "uptime": False, "last_seen_gap": False}
+    for bad in (0, 11):
+        assert c.post("/api/pcap/loops", json={"site_id": SITE, "confirm": True,
+                                                "max_unmeasured": bad}).status_code == 400
+

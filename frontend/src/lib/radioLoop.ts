@@ -49,7 +49,7 @@ export const LOOP_STATUSES = [
 ] as const;
 export const LOOP_STOP_CODES = [
   "detected", "boot_timeout", "restart_forbidden", "restart_failed", "capture_busy",
-  "capture_forbidden", "capture_failed", "stats_failed", "no_aps", "aps_not_ready", "time_limit", "max_cycles",
+  "capture_forbidden", "capture_failed", "stats_failed", "comm_errors", "no_aps", "aps_not_ready", "time_limit", "max_cycles",
   "cancelled", "interrupted", "unexpected",
 ] as const;
 /** boot_timeout / aps_not_ready のときの AP ごとの理由 */
@@ -72,10 +72,22 @@ export function stopKey(code: string | null | undefined): string | null {
 }
 
 /** 周回の状態（pcap_loop_cycles.status） */
-export const CYCLE_STATUSES = ["running", "passed", "detected", "failed", "cancelled", "interrupted"] as const;
+export const CYCLE_STATUSES = [
+  "running", "passed", "detected", "failed", "cancelled", "interrupted", "unmeasured",
+] as const;
 
 export function cycleStatusKey(status: string | null | undefined): string {
   return status && (CYCLE_STATUSES as readonly string[]).includes(status) ? `rc.cycleStatus.${status}` : "rc.status.unknown";
+}
+
+/** 再送の根拠（再起動の証拠）。backend/pcap/loop.py の RebootEvidence と同じキー */
+export const EVIDENCE_KEYS = ["disconnect", "uptime", "last_seen_gap"] as const;
+export type RebootEvidence = Partial<Record<(typeof EVIDENCE_KEYS)[number], boolean>>;
+
+/** 得られなかった証拠の i18n キー（再送は、証拠が 1 つも無かったときだけ行う。記録が無ければ空） */
+export function missingEvidenceKeys(ev: RebootEvidence | null | undefined): string[] {
+  if (!ev) return [];
+  return EVIDENCE_KEYS.filter((k) => !ev[k]).map((k) => `rc.evidence.${k}`);
 }
 
 export function bootReasonKey(reason: string | null | undefined): string {
@@ -87,6 +99,7 @@ export function statusColor(status: string | null | undefined): string {
   switch (status) {
     case "detected": return "var(--red)";
     case "failed":
+    case "unmeasured":
     case "interrupted": return "var(--yellow)";
     case "completed": return "var(--green)";
     case "queued":

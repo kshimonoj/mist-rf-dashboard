@@ -193,6 +193,18 @@ def migrate_db():
             if (result.scalar() or 0) > 0:
                 _add_columns(conn, "pcap_runs", [("token_source", "TEXT"), ("loop_id", "TEXT")])
 
+            # 再起動ループ（49番）: 通信エラーの連続上限、周回ごとのやり直し回数・再送の根拠
+            for tbl, cols in (
+                ("pcap_loops", [("max_unmeasured", "INTEGER")]),
+                ("pcap_loop_cycles", [("retries", "INTEGER DEFAULT 0"), ("capture_redone", "INTEGER DEFAULT 0"),
+                                      ("resent_detail", "TEXT")]),
+            ):
+                result = conn.execute(text(
+                    f"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='{tbl}'"
+                ))
+                if (result.scalar() or 0) > 0:
+                    _add_columns(conn, tbl, cols)
+
             # radio_config_changes: 旧スキーマ（audit_id列あり）なら DROP して再作成
             result = conn.execute(text(
                 "SELECT COUNT(*) FROM pragma_table_info('radio_config_changes') WHERE name='audit_id'"

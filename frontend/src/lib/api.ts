@@ -2151,6 +2151,8 @@ export interface LoopSummary {
   phase_started_at: string | null;
   max_hours: number;
   max_cycles: number | null;
+  /** 未計測（通信エラー）の周回がこの回数続いたら止める */
+  max_unmeasured?: number;
   cycles_done: number;
   current_cycle: number;
   ap_count: number;
@@ -2194,7 +2196,16 @@ export interface LoopCycle {
   capture_started_at: string | null;
   capture_ended_at: string | null;
   finished_at: string | null;
-  resent: LoopApRef[];
+  /** 再送した AP と根拠（evidence: 再起動の証拠が得られたか。すべて false なら証拠なしで再送した） */
+  resent: (LoopApRef & {
+    at_seconds?: number | null;
+    evidence?: { disconnect?: boolean; uptime?: boolean; last_seen_gap?: boolean } | null;
+    post_unknown?: boolean;
+  })[];
+  /** 通信エラーのやり直しをした回数（GET・ダウンロード・キャプチャの打ち直し） */
+  retries?: number;
+  /** 結果を取れず、周回のキャプチャを打ち直した */
+  capture_redone?: boolean;
   counts: LoopApCount[];
   recaptures: (LoopApRef & { run_id: string; count: number | null })[];
   pcap_run_id: string | null;
@@ -2214,7 +2225,9 @@ export interface LoopsStatus {
   last: { loop_id: string; status: LoopStatus; stop_code: string | null; finished_at: string | null } | null;
 }
 
-export const startLoop = (body: { site_id: string; max_hours: number; max_cycles: number | null; confirm: boolean }) =>
+export const startLoop = (body: {
+  site_id: string; max_hours: number; max_cycles: number | null; max_unmeasured?: number; confirm: boolean;
+}) =>
   pcapWrite<{ loop_id: string; status: LoopStatus }>("/api/pcap/loops", "POST", body);
 
 export const cancelLoop = (loopId: string) =>

@@ -18,7 +18,7 @@ from typing import Any, Callable, Optional
 
 from . import analysis, store
 from .grouping import Group
-from .mist_api import NETWORK_ERROR, MistCaptureApi, is_running
+from .mist_api import NETWORK_ERROR, DownloadError, MistCaptureApi, is_running, is_transient_code
 from .parser import ParseStats, parse_file
 from .radios import norm_mac, radios_from_ap_stats
 
@@ -31,6 +31,9 @@ URL_POLL_SECONDS = 5
 #: POST の結果が分からない（通信エラー）とき、状態の timestamp がこの秒数以内なら自分のものとみなす
 OWNERSHIP_WINDOW_SECONDS = 30
 
+#: ダウンロードの一時的な失敗のやり直しの間隔（秒）。やり直すたびに一覧から pcap_url を取り直す
+DOWNLOAD_RETRY_DELAYS = (5.0, 15.0, 30.0, 30.0)
+
 ABORT_BUSY = "another capture is already running on this site (not stopped)"
 #: 中止理由のコード。画面はこのコードと run の token_source から ja/en の文を作る
 ABORT_FORBIDDEN = "forbidden"
@@ -41,7 +44,10 @@ CANCEL_AFTER_CAPTURE = "cancel requested after all captures had stopped; results
 
 
 class Abort(Exception):
-    pass
+    def __init__(self, message: str = "", transient: bool = False):
+        super().__init__(message)
+        #: 通信エラー・5xx・429 による中止（打ち直せば通るかもしれない）。権限・他人のキャプチャ中は False
+        self.transient = transient
 
 
 @dataclass
@@ -59,6 +65,8 @@ class GroupState:
     ended_naturally: bool = False
     #: 起動から停止（または自然終了）を確かめるまでの秒数
     capture_seconds: Optional[float] = None
+    #: error が通信エラー（やり直しても取れなかった一時的な失敗）によるもの
+    error_transient: bool = False
 
 
 def capture_body(group: Group, num_packets: int = 0) -> dict[str, Any]:
@@ -87,6 +95,8 @@ class CaptureRunner:
         wait: Optional[Callable[[float], bool]] = None,
         clock: Callable[[], float] = time.monotonic,
         empty_is_zero: bool = False,
+        download_retry_delays: Optional[tuple[float, ...]] = None,
+        on_retry: Optional[Callable[[str, int, str], None]] = None,
     ):
         self.api = api
         self.run_id = run_id
@@ -107,6 +117,11 @@ class CaptureRunner:
         #: 0 件のキャプチャ（空のファイル、または一覧の num_packets が 0 で URL が出ない）を「0 件」として数える。
         #: 再起動ループの再キャプチャ（1 台だけ）では、5GHz が止まった AP がまさにこの形になる
         self.empty_is_zero = empty_is_zero
+        self.download_retry_delays = DOWNLOAD_RETRY_DELAYS if download_retry_delays is None else download_retry_delays
+        #: やり直しのたびに呼ぶ (対象, 何回目, 理由)
+        self.on_retry = on_retry
+        #: run 全体が通信エラーで中止した（Abort の transient）
+        self.abort_transient = False
         self.states = [GroupState(g) for g in groups]
         self._done_lock = threading.Lock()
         self._done = 0
@@ -149,7 +164,8 @@ class CaptureRunner:
         if pre.code == 403:
             raise Abort(ABORT_FORBIDDEN)
         if pre.code != 200:
-            raise Abort(f"capture status check failed (HTTP {pre.code} {pre.error})".strip())
+            raise Abort(f"capture status check failed (HTTP {pre.code} {pre.error})".strip(),
+                        transient=is_transient_code(pre.code))
         if is_running(pre.body):
             raise Abort(ABORT_BUSY)
 
@@ -178,9 +194,10 @@ class CaptureRunner:
             elif r.code == NETWORK_ERROR or r.code >= 500 or r.code == 200:
                 # 起動したかどうか分からない（通信エラー・5xx・200 だが id が無い）。所有を確かめてから止める
                 uncertain = True
-                raise Abort(f"capture start failed (HTTP {r.code} {r.error or ''})".strip())
+                raise Abort(f"capture start failed (HTTP {r.code} {r.error or ''})".strip(),
+                            transient=r.code != 200)
             else:
-                raise Abort(f"capture start failed (HTTP {r.code})")
+                raise Abort(f"capture start failed (HTTP {r.code})", transient=r.code == 429)
         except Abort:
             raise
         except BaseException:
@@ -271,17 +288,20 @@ class CaptureRunner:
         g = st.group
         store.update_group(self.run_id, g.index, status="fetching")
         try:
-            url, entry, seen = self.wait_listed(st.capture_id)
+            url, entry, seen, list_failed = self._wait_listed(st.capture_id)
             if not url:
                 if self.empty_is_zero and seen is not None and _is_zero(seen.get("num_packets")):
                     self._record_zero(st, seen)
                     return
+                if seen is None and list_failed:
+                    # 一覧を取れなかった（やり直しても通信エラー）。キャプチャのファイルが無いのではない
+                    raise DownloadError("pcap list unavailable (network error)", transient=True)
                 raise RuntimeError("pcap_url did not appear in time")
             listed = {norm_mac(str(m)) for m in (entry.get("aps") or [])}
             st.accepted = (listed & set(g.ap_macs)) if st.invalid_count else set(g.ap_macs)
             path = store.capture_path(self.site_id, self.run_id, st.capture_id or "", self.pcap_dir)
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            size = self.api.download(url, path)
+            size = self.download_with_retry(url, path, st.capture_id)
             pstats = ParseStats()
             counts = analysis.count_group(parse_file(path, pstats), g.radios)
             if pstats.errors:
@@ -300,32 +320,73 @@ class CaptureRunner:
         except Exception as e:  # noqa: BLE001 - 失敗はグループの未計測として記録する
             st.counts = None
             st.error = str(e) if isinstance(e, (RuntimeError, ValueError)) else type(e).__name__
+            st.error_transient = isinstance(e, DownloadError) and e.transient
             logger.warning(f"pcap: group {g.index} not measured: {st.error}")
             store.update_group(self.run_id, g.index, status="not_measured", error=st.error)
         finally:
             self._mark_done()
 
+    def download_with_retry(self, url: str, path: str, capture_id: Optional[str]) -> int:
+        """ダウンロード。一時的なエラー（接続・DNS・タイムアウト・5xx・429）は間隔を空けてやり直す。
+
+        やり直すたびに一覧から pcap_url を取り直す（S3 の署名・jwt の期限切れに備える）。
+        取り直せなければ前の URL を使う。キャンセルされたら打ち切る。ログに URL を出さない。
+        """
+        delays = self.download_retry_delays
+        for i in range(len(delays) + 1):
+            try:
+                return self.api.download(url, path)
+            except DownloadError as e:
+                if not e.transient or i >= len(delays):
+                    raise
+                self._note_retry("download", i + 1, len(delays), str(e))
+                if self.wait(delays[i]):
+                    raise DownloadError("download cancelled") from None
+                fresh, _entry, _seen, _lf = self._wait_listed(capture_id, max_wait=0)
+                if fresh:
+                    url = fresh
+        raise DownloadError("download failed")  # 到達しない
+
+    def _note_retry(self, what: str, attempt: int, total: int, reason: str) -> None:
+        logger.warning(f"pcap: retry {what} {attempt}/{total} ({reason})")
+        if self.on_retry is not None:
+            try:
+                self.on_retry(what, attempt, reason)
+            except Exception:  # noqa: BLE001
+                logger.exception("pcap: retry hook failed")
+
     def wait_listed(self, capture_id: Optional[str]
                     ) -> tuple[Optional[str], dict[str, Any], Optional[dict[str, Any]]]:
         """一覧に pcap_url が出るまで待つ。(url, url の出た項目, 最後に見えた項目) を返す。"""
+        url, entry, seen, _failed = self._wait_listed(capture_id)
+        return url, entry, seen
+
+    def _wait_listed(self, capture_id: Optional[str], max_wait: Optional[float] = None
+                     ) -> tuple[Optional[str], dict[str, Any], Optional[dict[str, Any]], bool]:
+        """wait_listed と同じ。4 つ目は「一覧を 1 度も取れず、最後も通信エラーだった」。"""
+        limit = self.url_wait_seconds if max_wait is None else max_wait
         url = None
         entry: dict[str, Any] = {}
         seen: Optional[dict[str, Any]] = None
+        ever_ok = False
+        last_transient = False
         waited = 0.0
-        while waited <= self.url_wait_seconds:
+        while waited <= limit:
             r = self.api.list_pcaps(self.site_id)
+            last_transient = is_transient_code(r.code)
             if r.code == 200 and isinstance(r.body, dict):
+                ever_ok = True
                 for e in r.body.get("results") or []:
                     if e.get("id") == capture_id:
                         seen = e
                         if e.get("pcap_url"):
                             url, entry = e["pcap_url"], e
                         break
-            if url:
+            if url or limit <= 0:
                 break
             self.sleep(self.url_poll_seconds)
             waited += self.url_poll_seconds
-        return url, entry, seen
+        return url, entry, seen, (not ever_ok and last_transient)
 
     def _record_zero(self, st: GroupState, entry: dict[str, Any]) -> None:
         """一覧に num_packets=0 で載り、ファイルが出ないキャプチャを 0 件として記録する（empty_is_zero のとき）。"""
@@ -380,6 +441,7 @@ class CaptureRunner:
                     break
         except Abort as e:
             status, reason = "failed", str(e)
+            self.abort_transient = e.transient
         except Exception as e:  # noqa: BLE001
             status, reason = "failed", f"unexpected error: {type(e).__name__}"
             logger.exception("pcap: run failed")

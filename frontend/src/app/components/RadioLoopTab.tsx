@@ -41,6 +41,7 @@ import {
   beaconReasonKey,
   bootReasonKey,
   cycleStatusKey,
+  missingEvidenceKeys,
   cycleVerdictCounts,
   formatDuration,
   isLoopActive,
@@ -511,7 +512,7 @@ function StopReason({ loop }: { loop: LoopDetail }) {
   return (
     <div className="space-y-2">
       <p className="text-sm" style={{ color }} role={loop.status === "detected" ? "alert" : undefined}>
-        {key ? t(key) : (loop.stop_code ?? t("rc.status.unknown"))}
+        {key ? t(key, { n: typeof d.consecutive === "number" ? d.consecutive : "-" }) : (loop.stop_code ?? t("rc.status.unknown"))}
       </p>
       {(loop.stop_code === "boot_timeout" || loop.stop_code === "aps_not_ready") && Array.isArray(d.aps) && d.aps.length > 0 && (
         <ul className="text-xs list-disc ml-5" style={{ color: "var(--yellow)" }}>
@@ -574,7 +575,8 @@ function CycleDetails({ loop }: { loop: LoopDetail }) {
       {[...loop.cycles].reverse().map((c) => {
         const total = cycleSeconds(c);
         const boot = bootSeconds(c);
-        const stoppedHere = c.files.length > 0 || c.status === "detected" || c.status === "failed";
+        const stoppedHere = c.files.length > 0 || c.status === "detected" || c.status === "failed"
+          || c.status === "unmeasured" || c.resent.length > 0;
         const vc = cycleVerdictCounts(c.counts);
         return (
           <details key={c.cycle} className="border rounded px-3 py-2" style={{ borderColor: "var(--chart-grid)" }}
@@ -586,12 +588,34 @@ function CycleDetails({ loop }: { loop: LoopDetail }) {
               <span>{t("rc.cycles.boot")}: {boot === null ? "-" : formatDuration(boot)}</span>
               <span>{t("rc.cycles.total")}: {total === null ? "-" : formatDuration(total)}</span>
               {c.resent.length > 0 && <span style={{ color: "var(--yellow)" }}>{t("rc.cycles.resent", { n: c.resent.length })}</span>}
+              {(c.retries ?? 0) > 0 && <span style={{ color: "var(--yellow)" }}>{t("rc.cycles.retries", { n: c.retries ?? 0 })}</span>}
+              {c.capture_redone && <span style={{ color: "var(--yellow)" }}>{t("rc.cycles.redone")}</span>}
               {vc.quiet > 0 && <span style={{ color: "var(--cyan)" }}>{t("rc.cycles.quiet", { n: vc.quiet })}</span>}
               {vc.unverifiable > 0 && (
                 <span style={{ color: "var(--yellow)" }}>{t("rc.cycles.unverifiable", { n: vc.unverifiable })}</span>
               )}
             </summary>
             <div className="mt-2 space-y-2">
+              {c.status === "unmeasured" && (
+                <p className="text-xs" style={{ color: "var(--yellow)" }}>{t("rc.cycles.unmeasuredNote")}</p>
+              )}
+              {c.resent.length > 0 && (
+                <div className="text-xs" style={{ color: "var(--yellow)" }}>
+                  <p className="font-semibold">{t("rc.resent.title")}</p>
+                  <ul className="list-disc ml-5">
+                    {c.resent.map((r) => {
+                      const name = c.counts.find((x) => x.ap_mac === r.ap_mac)?.ap_name || r.ap_mac;
+                      const missing = missingEvidenceKeys(r.evidence).map((k) => t(k)).join(" / ") || "-";
+                      return (
+                        <li key={r.ap_mac}>
+                          {t("rc.resent.row", { name, sec: r.at_seconds ?? "-", missing })}
+                          {r.post_unknown ? ` ${t("rc.resent.postUnknown")}` : ""}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
               <CountsTable cycle={c} detectedMacs={detectedByCycle.get(c.cycle)} />
               {c.files.length > 0 && (
                 <div className="flex flex-wrap gap-3 text-xs">

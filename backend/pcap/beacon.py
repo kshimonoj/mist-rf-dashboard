@@ -350,7 +350,7 @@ def _evaluate(child: BeaconCapture, st: GroupState, rid: str, site_id: str, radi
         path = store.capture_path(site_id, rid, st.capture_id or "", pcap_dir or store.PCAP_DIR)
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            size = child.api.download(url, path)
+            size = child.download_with_retry(url, path, st.capture_id)
             pstats = ParseStats()
             mine, other = count_beacons(parse_file(path, pstats), radio["mac"])
             if pstats.errors:

@@ -867,12 +867,31 @@ healthy. Without the beacon check, long tests on quiet sites would stop early.
 |---|---|
 | Detected (red) | an AP still has 0 packets after the 30-second recapture and its beacons are not heard by other APs' scanning radios |
 | Completed (nothing detected) | the time limit or the max cycles was reached (APs recorded as Quiet or Unverified still end as Completed) |
-| Failed | before restarting, an AP is not connected or has no usable 5GHz radio (**nothing is restarted**); not all APs came back within **15 minutes**; restart or capture (including the beacon check) refused (403); someone else's capture was running; the AP stats or the result of the counting capture could not be read |
+| Failed | before restarting, an AP is not connected or has no usable 5GHz radio (**nothing is restarted**); not all APs came back within **15 minutes**; restart or capture (including the beacon check) refused (403); someone else's capture was running; the AP stats or the result of the counting capture could not be read; network errors kept a result from being obtained for **3 cycles in a row** (adjustable) |
 | Force stopped | the **Force stop** button was pressed (works in every phase) |
 | Interrupted | the dashboard backend restarted during the test (it does not resume) |
 
-If an AP is still connected but its uptime has not reset 3 minutes after the restart, the restart
-is sent to that AP **once more**. If it still does not come back by 15 minutes, the test stops.
+**Resending a restart.** Mist updates AP statistics only about once a minute, so a slow statistic does
+not mean the AP did not restart. The test collects evidence per AP after sending the restart: a
+disconnect was observed, the uptime is smaller than the time since the restart was sent (and smaller
+than before), or the `last_seen` values show a gap of 150 seconds or more (`last_seen` of a connected AP
+advances about every minute even without a restart, so "it was updated" is not evidence). The restart is
+sent **once more** only to an AP that is still connected, was never seen disconnected and has none of
+that evidence **6 minutes** after the restart was sent. If the result of the first restart request was
+unknown (a network error), it is not resent right away either; the same evidence decides. Resent APs and
+the missing evidence are recorded per cycle and shown in the cycle details. If an AP still does not come
+back by 15 minutes, the test stops.
+
+**Network errors.** Connection errors (including DNS failures), timeouts, HTTP 5xx and 429 are treated as
+temporary; 400, 401 and 403 are not. GET requests are retried up to 3 times (2, 5 and 10 seconds apart).
+A failed pcapng download is retried up to 4 times (5, 15, 30 and 30 seconds apart), fetching a fresh
+`pcap_url` each time. POST requests (starting a capture, restarting) and DELETE are never resent blindly:
+after an unknown result the capture is checked with GET first, and the capture is always stopped. If a
+cycle still cannot get its result, the capture of that cycle is redone **once**; if that fails too, the
+cycle is recorded as "Unmeasured (network error)" (never as a detection) and the test goes on. When
+unmeasured cycles continue **3 times in a row** (`max_unmeasured` of the start request, 1 to 10), the test
+stops as Failed. Each cycle shows how many retries it needed.
+
 The pcapng files of the cycle that stopped are kept (7 days / 2 GB, as above) and can be
 downloaded from the cycle details while the demo mask is off.
 

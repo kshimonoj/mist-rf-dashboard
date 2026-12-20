@@ -531,8 +531,20 @@ class LoopCreate(BaseModel):
     site_id: str
     max_hours: Optional[int] = None
     max_cycles: Optional[int] = None
+    #: 未計測（通信エラー）の周回がこの回数続いたら止める（省略 = 3）
+    max_unmeasured: Optional[int] = None
     #: 画面の確認ダイアログでチェックを入れたか（全台を繰り返し再起動するため、サーバでも確かめる）
     confirm: bool = False
+
+
+def _resent_items(c) -> list[dict[str, Any]]:
+    detail = {d.get("ap_mac"): d for d in store.loads(c.resent_detail, []) if isinstance(d, dict)}
+    out = []
+    for m in store.loads(c.resent_ap_macs, []):
+        d = detail.get(m) or {}
+        out.append({"ap_mac": m, "at_seconds": d.get("at_seconds"), "evidence": d.get("evidence"),
+                    "post_unknown": bool(d.get("post_unknown"))})
+    return out
 
 
 def _loop_summary(row) -> dict[str, Any]:
@@ -546,6 +558,7 @@ def _loop_summary(row) -> dict[str, Any]:
         "phase_started_at": fmt_dt(row.phase_started_at) if row.phase_started_at else None,
         "max_hours": row.max_hours,
         "max_cycles": row.max_cycles,
+        "max_unmeasured": row.max_unmeasured or rloop.MAX_UNMEASURED_DEFAULT,
         "cycles_done": row.cycles_done or 0,
         "current_cycle": row.current_cycle or 0,
         "ap_count": row.ap_count or 0,
@@ -590,6 +603,10 @@ def create_loop(body: LoopCreate) -> dict[str, Any]:
     cycles = body.max_cycles
     if cycles is not None and not (1 <= int(cycles) <= 100000):
         raise HTTPException(status_code=400, detail="最大周回数は 1 以上で指定してください（空欄なら無制限）")
+    unmeasured = rloop.MAX_UNMEASURED_DEFAULT if body.max_unmeasured is None else int(body.max_unmeasured)
+    if not (rloop.MAX_UNMEASURED_MIN <= unmeasured <= rloop.MAX_UNMEASURED_MAX):
+        raise HTTPException(status_code=400, detail=(
+            f"通信エラーの連続上限は {rloop.MAX_UNMEASURED_MIN}〜{rloop.MAX_UNMEASURED_MAX} 回で指定してください"))
     if not body.confirm:
         raise HTTPException(status_code=400, detail="確認のチェックが必要です")
 
@@ -621,13 +638,14 @@ def create_loop(body: LoopCreate) -> dict[str, Any]:
         db = store.session()
         try:
             db.add(PcapLoop(id=loop_id, site_id=site_id, credential_id=cred_id, token_source=token_source,
-                            status="queued", max_hours=hours, max_cycles=cycles, cycles_done=0,
+                            status="queued", max_hours=hours, max_cycles=cycles, max_unmeasured=unmeasured,
+                            cycles_done=0,
                             current_cycle=0, created_at=store.now_utc()))
             db.commit()
         finally:
             db.close()
         runner = rloop.LoopRunner(api, loop_id, site_id, hours, cycles, credential_id=cred_id,
-                                  token_source=token_source, **loop_runner_kwargs)
+                                  token_source=token_source, max_unmeasured=unmeasured, **loop_runner_kwargs)
         with _LOCK:
             _LOOPS[loop_id] = runner
             _SITE_ACTIVE[site_id] = LOOP_PREFIX + loop_id
@@ -645,7 +663,8 @@ def create_loop(body: LoopCreate) -> dict[str, Any]:
         except Exception:  # noqa: BLE001
             logger.exception("radio-check: could not mark the loop failed")
         raise
-    return {"loop_id": loop_id, "status": "queued", "max_hours": hours, "max_cycles": cycles}
+    return {"loop_id": loop_id, "status": "queued", "max_hours": hours, "max_cycles": cycles,
+            "max_unmeasured": unmeasured}
 
 
 @router.get("/loops")
@@ -719,7 +738,10 @@ def get_loop(loop_id: str) -> dict[str, Any]:
                 "capture_ended_at": fmt_dt(c.capture_ended_at) if c.capture_ended_at else None,
                 "finished_at": fmt_dt(c.finished_at) if c.finished_at else None,
                 # 画面のマスク（lib/mask.ts）はキー名で置き換え、辞書のキーは置き換えない。MAC は値として返す
-                "resent": [{"ap_mac": m} for m in store.loads(c.resent_ap_macs, [])],
+                # 再送した AP と、再送を判断した根拠（evidence: 再起動の証拠が得られたか。すべて false = 証拠なし）
+                "resent": _resent_items(c),
+                "retries": c.retries or 0,
+                "capture_redone": bool(c.capture_redone),
                 "counts": [{"ap_mac": m, **v} for m, v in sorted(counts.items())],
                 "recaptures": recaps,
                 "pcap_run_id": c.pcap_run_id,

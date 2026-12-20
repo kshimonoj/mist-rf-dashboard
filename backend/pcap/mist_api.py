@@ -9,8 +9,10 @@ from __future__ import annotations
 import logging
 import os
 import re
+import threading
+import time
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 
 import httpx
@@ -21,6 +23,22 @@ HTTP_TIMEOUT = 30.0
 #: 1 ファイルのダウンロード上限（防御）
 MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024
 NETWORK_ERROR = -1
+#: GET のやり直しの間隔（秒）。一時的なエラー（接続・タイムアウト・5xx・429）だけをやり直す。
+#: POST（キャプチャ起動・再起動）と DELETE は、結果が分からないまま再送しない（呼び出し側が GET で確かめる）
+GET_RETRY_DELAYS = (2.0, 5.0, 10.0)
+
+
+def is_transient_code(code: int) -> bool:
+    """一時的なエラーか: 通信エラー（-1。DNS の失敗・タイムアウトを含む）、HTTP 5xx、429。401/403/400 などは含めない。"""
+    return code == NETWORK_ERROR or code == 429 or 500 <= code <= 599
+
+
+class DownloadError(RuntimeError):
+    """ダウンロードの失敗。transient が True なら、やり直す価値がある（メッセージに URL を含めない）。"""
+
+    def __init__(self, message: str, transient: bool = False):
+        super().__init__(message)
+        self.transient = transient
 
 
 def redact_url(url: Optional[str]) -> str:
@@ -94,6 +112,21 @@ class MistCaptureApi:
         self._read = {"Authorization": f"Token {read_token}"}
         self._cap = {"Authorization": f"Token {capture_token}"}
         self._transport = transport  # テスト用
+        self.get_retry_delays: tuple[float, ...] = GET_RETRY_DELAYS
+        #: やり直しの待ち（キャンセルされたら True を返して打ち切る）。既定は time.sleep 相当
+        self.retry_wait: Callable[[float], bool] = lambda sec: (time.sleep(sec), False)[1]
+        #: やり直しのたびに呼ぶ (対象, 何回目, 理由)。ループの記録用
+        self.retry_hook: Optional[Callable[[str, int, str], None]] = None
+
+    def note_retry(self, what: str, attempt: int, total: int, reason: str) -> None:
+        """やり直しを 1 行ログに残し、フックに知らせる（URL・トークンは含めない）。"""
+        logger.warning(f"mist-api: retry {what} {attempt}/{total} ({reason})")
+        hook = self.retry_hook
+        if hook is not None:
+            try:
+                hook(what, attempt, reason)
+            except Exception:  # noqa: BLE001 - 記録の失敗で呼び出しを止めない
+                logger.exception("mist-api: retry hook failed")
 
     def _client(self, timeout: float) -> httpx.Client:
         return httpx.Client(timeout=timeout, follow_redirects=False, transport=self._transport)
@@ -116,9 +149,22 @@ class MistCaptureApi:
             body = text[:500]
         return Resp(r.status_code, body)
 
+    def _get(self, what: str, path: str, headers: dict) -> Resp:
+        """GET。一時的なエラーは間隔を空けて数回やり直す（GET は何度送っても状態を変えない）。"""
+        delays = self.get_retry_delays
+        r = self._call("GET", path, headers)
+        for i, d in enumerate(delays):
+            if not is_transient_code(r.code):
+                break
+            self.note_retry(what, i + 1, len(delays), f"HTTP {r.code} {r.error}".strip())
+            if self.retry_wait(d):
+                break  # キャンセルされた
+            r = self._call("GET", path, headers)
+        return r
+
     # -- キャプチャ（キャプチャ用トークン） -----------------------------------
     def capture_status(self, site_id: str) -> Resp:
-        return self._call("GET", f"/sites/{site_id}/pcaps/capture", self._cap)
+        return self._get("capture status", f"/sites/{site_id}/pcaps/capture", self._cap)
 
     def capture_start(self, site_id: str, body: dict) -> Resp:
         return self._call("POST", f"/sites/{site_id}/pcaps/capture", self._cap, body)
@@ -139,29 +185,30 @@ class MistCaptureApi:
 
     def ap_stats_capture_token(self, site_id: str) -> Resp:
         """起動待ちの AP 統計（キャプチャ用トークンで取る）。"""
-        return self._call("GET", f"/sites/{site_id}/stats/devices?type=ap", self._cap)
+        return self._get("ap stats", f"/sites/{site_id}/stats/devices?type=ap", self._cap)
 
     def device_models(self) -> Resp:
         """機種の一覧（GET /const/device_models）。スキャン無線の有無（has_scanning_radio）を見る。"""
-        return self._call("GET", "/const/device_models", self._cap)
+        return self._get("device models", "/const/device_models", self._cap)
 
     # -- 読み取り（読み取り専用トークン） -------------------------------------
     def list_pcaps(self, site_id: str) -> Resp:
-        return self._call("GET", f"/sites/{site_id}/pcaps", self._read)
+        return self._get("pcap list", f"/sites/{site_id}/pcaps", self._read)
 
     def ap_stats(self, site_id: str) -> Resp:
-        return self._call("GET", f"/sites/{site_id}/stats/devices?type=ap", self._read)
+        return self._get("ap stats", f"/sites/{site_id}/stats/devices?type=ap", self._read)
 
     # -- ダウンロード（jwt のみ） ---------------------------------------------
     def download(self, url: str, dest: str) -> int:
-        """pcap_url を dest に保存し、バイト数を返す。失敗は RuntimeError（URL を含めない）。
+        """pcap_url を dest に保存し、バイト数を返す。失敗は DownloadError（RuntimeError の一種。URL を含めない）。
+        通信エラー・5xx・429 は transient=True（やり直せる）。それ以外の HTTP エラーは False。
 
         pcap_url（Mist、jwt 付き）は S3 の署名付き URL へ 302 で転送される。転送は自前で追い、
         転送先を https の Mist / *.amazonaws.com に限る。どちらにもトークンは送らない。
         """
         parsed = urlparse(url or "")
         if parsed.scheme != "https" or not _allowed_host(parsed.hostname or ""):
-            raise RuntimeError("pcap_url host is not allowed")
+            raise DownloadError("pcap_url host is not allowed")
         tmp = dest + ".part"
         size = 0
         try:
@@ -173,24 +220,26 @@ class MistCaptureApi:
                             loc = r.headers.get("location", "")
                             nxt = urlparse(loc)
                             if nxt.scheme != "https" or not _allowed_redirect_host(nxt.hostname or ""):
-                                raise RuntimeError("download redirect target is not allowed")
+                                raise DownloadError("download redirect target is not allowed")
                             cur = loc
                             continue
                         if r.status_code != 200:
-                            raise RuntimeError(f"download failed: HTTP {r.status_code}")
+                            raise DownloadError(f"download failed: HTTP {r.status_code}",
+                                                transient=is_transient_code(r.status_code))
                         with open(tmp, "wb") as f:
                             for chunk in r.iter_bytes():
                                 size += len(chunk)
                                 if size > MAX_DOWNLOAD_BYTES:
-                                    raise RuntimeError("download exceeds size limit")
+                                    raise DownloadError("download exceeds size limit")
                                 f.write(chunk)
                         break
                 else:
-                    raise RuntimeError("download failed: too many redirects")
+                    raise DownloadError("download failed: too many redirects")
             os.replace(tmp, dest)
             return size
         except httpx.HTTPError as e:
-            raise RuntimeError(f"download failed: {type(e).__name__}") from None
+            # 接続エラー（DNS の失敗を含む）・タイムアウト・転送の途中切れ。URL を含めないよう型名だけにする
+            raise DownloadError(f"download failed: {type(e).__name__}", transient=True) from None
         finally:
             if os.path.exists(tmp):
                 try:

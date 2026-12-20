@@ -317,3 +317,69 @@ def test_cancel_after_captures_keeps_results_with_reason(pcap_db, tmp_path):
     row = run_row(pcap_db, rid)
     assert row["status"] == "completed" and row["abort_reason"] == CANCEL_AFTER_CAPTURE
     assert rows and api.running is None
+
+
+# ---------------------------------------------------------------------------
+# 49番: ダウンロードの一時的なエラーのやり直し（単発キャプチャ画面の runner も同じ）
+# ---------------------------------------------------------------------------
+
+import logging  # noqa: E402
+
+from pcap.mist_api import DownloadError  # noqa: E402
+
+DELAYS = (0.0, 0.0, 0.0, 0.0)
+
+
+def test_download_transient_errors_are_retried_with_url_refetch(pcap_db, tmp_path, caplog):
+    api, _g, rid, r = setup(pcap_db, tmp_path, download_retry_delays=DELAYS)
+    api.download_errors = [DownloadError("download failed: ConnectError", True),   # S3 への接続・DNS
+                           DownloadError("download failed: HTTP 503", True),
+                           DownloadError("download failed: ReadTimeout", True)]
+    hooks = []
+    r.on_retry = lambda what, attempt, reason: hooks.append((what, attempt))
+    with caplog.at_level(logging.WARNING):
+        rows = r.run()
+    assert {x["verdict"] for x in rows} != {"not_measured"}
+    first_group_downloads = api.count("DOWNLOAD")
+    assert first_group_downloads == 2 + 3  # 2 グループ + やり直し 3 回
+    assert api.count("LIST") >= 2 + 3  # やり直しのたびに pcap_url を取り直す
+    assert hooks == [("download", 1), ("download", 2), ("download", 3)]
+    assert "retry download 1/4" in caplog.text
+    assert "FAKEJWT" not in caplog.text and "jwt=" not in caplog.text
+
+
+def test_download_gives_up_after_4_retries_and_marks_transient(pcap_db, tmp_path):
+    api, _g, rid, r = setup(pcap_db, tmp_path, download_retry_delays=DELAYS)
+    api.download_error_fn = lambda: DownloadError("download failed: ConnectError", True)
+    rows = r.run()
+    assert {x["verdict"] for x in rows} == {"not_measured"}
+    assert api.count("DOWNLOAD") == 5 * len(r.states)  # 1 + やり直し 4 回
+    assert all(st.error_transient for st in r.states)
+    assert run_row(pcap_db, rid)["status"] == "completed" and api.running is None
+
+
+@pytest.mark.parametrize("msg", ["download failed: HTTP 400", "download failed: HTTP 401", "download failed: HTTP 403"])
+def test_download_non_transient_errors_are_not_retried(pcap_db, tmp_path, msg):
+    api, _g, rid, r = setup(pcap_db, tmp_path, download_retry_delays=DELAYS)
+    api.download_error_fn = lambda: DownloadError(msg, transient=False)
+    r.run()
+    assert api.count("DOWNLOAD") == len(r.states)  # 1 回ずつ
+    assert not any(st.error_transient for st in r.states)
+
+
+def test_download_retry_stops_on_cancel(pcap_db, tmp_path):
+    api, _g, rid, r = setup(pcap_db, tmp_path, download_retry_delays=(0.0, 0.0))
+    api.download_error_fn = lambda: DownloadError("download failed: ConnectError", True)
+    r.cancel_event.set()
+    st = r.states[0]
+    api.capture_start(SITE, {"aps": {A: {}}})
+    st.capture_id = next(iter(api.listed))
+    r.fetch_and_count(st)
+    assert api.count("DOWNLOAD") == 1  # 取り直しの待ちで強制停止に気づき、続けない
+
+
+def test_listing_network_error_is_transient_not_a_missing_file(pcap_db, tmp_path):
+    api, _g, rid, r = setup(pcap_db, tmp_path, url_wait=2, download_retry_delays=DELAYS)
+    api.list_pcaps = lambda site: Resp(-1, None, "ConnectError")
+    r.run()
+    assert all(st.error_transient for st in r.states if st.error)

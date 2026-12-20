@@ -332,6 +332,8 @@ class PcapLoop(Base):
     max_cycles = Column(Integer, nullable=True)  # null = 無制限
     cycles_done = Column(Integer, default=0)
     current_cycle = Column(Integer, default=0)
+    #: 未計測（通信エラー）の周回がこの回数続いたら止める（null = 既定 3）
+    max_unmeasured = Column(Integer, nullable=True)
     ap_count = Column(Integer, default=0)
     detected_json = Column(Text, nullable=True)  # JSON（検出した AP と周回・時刻・チャネル）
     created_at = Column(DateTime, default=func.now())
@@ -347,7 +349,7 @@ class PcapLoopCycle(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     loop_id = Column(String, index=True)
     cycle_no = Column(Integer)
-    #: running/passed/detected/failed/cancelled/interrupted
+    #: running/passed/detected/failed/cancelled/interrupted/unmeasured（通信エラーで結果を取れず、次の周回へ進んだ）
     status = Column(String)
     restart_sent_at = Column(DateTime, nullable=True)
     all_up_at = Column(DateTime, nullable=True)
@@ -355,6 +357,10 @@ class PcapLoopCycle(Base):
     capture_ended_at = Column(DateTime, nullable=True)
     finished_at = Column(DateTime, nullable=True)
     resent_ap_macs = Column(Text, nullable=True)  # JSON（restart を再送した AP）
+    #: JSON [{ap_mac, at_seconds, evidence: {disconnect, uptime, last_seen_gap}, post_unknown}]（再送の根拠）
+    resent_detail = Column(Text, nullable=True)
+    retries = Column(Integer, default=0)  # この周回で通信エラーのやり直しをした回数（API の GET・ダウンロード）
+    capture_redone = Column(Integer, default=0)  # 1 = 結果を取れず、周回のキャプチャを打ち直した
     pcap_run_id = Column(String, nullable=True)  # この周回のキャプチャ（pcap_runs）
     counts_json = Column(Text, nullable=True)  # JSON {ap_mac: {ap_name, channel, count, recaptured, recapture_count}}
     recaptures_json = Column(Text, nullable=True)  # JSON [{ap_mac, run_id, count}]

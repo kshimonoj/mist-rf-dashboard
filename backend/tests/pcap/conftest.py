@@ -53,6 +53,9 @@ class FakeApi:
         self.start_hook = None
         self.list_visible = True
         self.download_fail = False
+        #: ダウンロードで先に投げる例外（1 回ごとに 1 つ使う）と、呼ぶたびに例外を返す関数
+        self.download_errors: list[Exception] = []
+        self.download_error_fn = None
         self.invalid: dict = {}
         self.drop_from_listing: set[str] = set()
         self.n = 0
@@ -105,6 +108,12 @@ class FakeApi:
 
     def download(self, url, dest):
         self.calls.append(("DOWNLOAD",))
+        if self.download_errors:
+            raise self.download_errors.pop(0)
+        if self.download_error_fn is not None:
+            err = self.download_error_fn()
+            if err is not None:
+                raise err
         if self.download_fail:
             raise RuntimeError("download failed: HTTP 500")
         cid = url.split("c=")[-1]
