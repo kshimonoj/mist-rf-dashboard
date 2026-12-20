@@ -25,7 +25,7 @@ from pcap.analysis import CRITERIA, parse_reason
 from pcap.grouping import estimate_seconds, make_groups
 from pcap.mist_api import MistCaptureApi
 from pcap.radios import radios_from_ap_stats, norm_mac
-from pcap.runner import CaptureRunner, cleanup_interrupted
+from pcap.runner import ABORT_CODES, CaptureRunner, cleanup_interrupted
 import routers.credentials as _credentials
 from routers.credentials import _check_settings_key
 from utils import fmt_dt
@@ -192,6 +192,9 @@ def _run_summary(row, groups: Optional[list] = None) -> dict[str, Any]:
         "seconds": row.seconds,
         "status": row.status,
         "abort_reason": row.abort_reason,
+        # コード化した中止理由だけを返す（以前の英語の文は None。画面は abort_reason をそのまま出す）
+        "abort_code": row.abort_reason if row.abort_reason in ABORT_CODES else None,
+        "token_source": getattr(row, "token_source", None),
         "groups_total": row.groups_total,
         "groups_done": row.groups_done,
         "estimate_seconds": row.estimate_seconds,
@@ -211,6 +214,7 @@ def _run_summary(row, groups: Optional[list] = None) -> dict[str, Any]:
             "accepted_ap_macs": store.loads(g.accepted_ap_macs),
             "unattributed": store.loads(g.unattributed),
             "error": g.error,
+            "error_code": g.error if g.error in ABORT_CODES else None,
         } for g in groups]
     return d
 
@@ -254,6 +258,7 @@ def create_run(body: RunCreate) -> dict[str, Any]:
     try:
         cred = _active_credential(db)
         cred_id = cred.id if cred else None
+        token_source = _token_source(cred)
     finally:
         db.close()
     api = api_factory(cred_id)
@@ -290,6 +295,7 @@ def create_run(body: RunCreate) -> dict[str, Any]:
                 seconds=seconds, status="queued", groups_total=len(groups), groups_done=0,
                 estimate_seconds=est, radios_json=store.dumps([x.to_dict() for x in radios]),
                 criteria_json=store.dumps(CRITERIA), created_at=store.now_utc(),
+                token_source=token_source,
             ))
             for g in groups:
                 db.add(PcapGroup(run_id=run_id, group_index=g.index, ap_macs=store.dumps(g.ap_macs),

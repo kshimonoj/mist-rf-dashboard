@@ -186,6 +186,13 @@ def migrate_db():
                         "WHERE id=(SELECT MIN(id) FROM credentials)"
                     ))
 
+            # pcap_runs: 起動時に使ったトークンの種類（テーブルがあるときだけ。無ければ create_all が作る）
+            result = conn.execute(text(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='pcap_runs'"
+            ))
+            if (result.scalar() or 0) > 0:
+                _add_columns(conn, "pcap_runs", [("token_source", "TEXT")])
+
             # radio_config_changes: 旧スキーマ（audit_id列あり）なら DROP して再作成
             result = conn.execute(text(
                 "SELECT COUNT(*) FROM pragma_table_info('radio_config_changes') WHERE name='audit_id'"

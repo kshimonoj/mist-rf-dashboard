@@ -230,3 +230,29 @@ def test_settings_key_surrounding_spaces_are_ignored(client, monkeypatch):
                  headers={"X-Settings-Key": SETTINGS_KEY}).status_code == 200
     assert c.put("/api/pcap/capture-token", json={"token": TOKEN},
                  headers={"X-Settings-Key": "wrong"}).status_code == 401
+
+
+def test_forbidden_abort_reports_code_and_token_source(client, pcap_db):
+    """403 で中止した run は理由コードと起動時のトークンの種類を返す。以前の英語の理由はコード無し。"""
+    from pcap.mist_api import Resp
+    from models import PcapRun
+    c, fake = client
+    fake.status_script = [Resp(403, {"detail": "forbidden"})] * 4
+    r = _wait(c, c.post("/api/pcap/runs", json={"site_id": SITE, "seconds": 3}).json()["run_id"])
+    assert r["status"] == "failed" and r["abort_code"] == "forbidden" and r["token_source"] == "standard"
+    assert {g["error_code"] for g in r["groups"]} == {"forbidden"}
+    assert fake.count("DELETE") == 0
+
+    assert c.put("/api/pcap/capture-token", json={"token": TOKEN}).status_code == 200
+    fake.status_script = [Resp(403, {"detail": "forbidden"})] * 4
+    r2 = _wait(c, c.post("/api/pcap/runs", json={"site_id": SITE, "seconds": 3}).json()["run_id"])
+    assert r2["abort_code"] == "forbidden" and r2["token_source"] == "capture"
+
+    db = pcap_db()
+    db.add(PcapRun(id="legacy0001", site_id=SITE, seconds=5, status="failed", groups_total=0,
+                   abort_reason="capture token is not permitted (HTTP 403)"))
+    db.commit()
+    db.close()
+    old = c.get("/api/pcap/runs/legacy0001").json()
+    assert old["abort_code"] is None and old["token_source"] is None
+    assert old["abort_reason"] == "capture token is not permitted (HTTP 403)"

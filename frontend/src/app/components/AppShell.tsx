@@ -22,8 +22,8 @@ import {
 import Dropdown from "./Dropdown";
 import PollNowButton from "./PollNowButton";
 import SaveNowButton from "./SaveNowButton";
-import SettingsButton from "./SettingsModal";
-import SnapshotButton from "./SnapshotModal";
+import SettingsButton, { SettingsModal } from "./SettingsModal";
+import SnapshotButton, { SnapshotModal } from "./SnapshotModal";
 
 // ── トップページの表示切替（Site Overview / Floor Map）────────────────────────
 // 左ナビから切り替えるので、状態はシェルが持つ。トップページはこれを読むだけ。
@@ -374,6 +374,7 @@ export default function AppShell({
   const narrow = useNarrow();
   const [collapsed, setCollapsed] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [modal, setModal] = useState<"settings" | "snapshot" | null>(null);
   const [homeTab, setHomeTab] = useState<HomeTab>("overview");
   const floorMapRows = useRef<(() => FloorMapSaveRow[] | null) | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -496,18 +497,18 @@ export default function AppShell({
                   {t("shell.refresh")}
                 </m3e-button>
                 <Dropdown label={t("shell.run")} icon={<Play className="w-4 h-4" />}>
-                  {() => (
+                  {(close) => (
                     <>
                       <PollNowButton asMenuItem onSuccess={() => { void mutate(() => true); }} />
                       <SaveNowButton asMenuItem getFloorMapRows={() => floorMapRows.current?.() ?? null} />
-                      <SnapshotButton asMenuItem />
+                      <SnapshotButton asMenuItem onOpen={() => { close(); setModal("snapshot"); }} />
                     </>
                   )}
                 </Dropdown>
                 <Dropdown ariaLabel={t("shell.settings")} icon={<Settings className="w-4 h-4" />}>
                   {(close) => (
                     <>
-                      <SettingsButton asMenuItem />
+                      <SettingsButton asMenuItem onOpen={() => { close(); setModal("settings"); }} />
                       <Link
                         href="/tags"
                         role="menuitem"
@@ -529,6 +530,9 @@ export default function AppShell({
           <div className="app-content">{children}</div>
         </div>
       </div>
+      {/* モーダルはドロップダウンの外で持つ（メニューを閉じても消えないように。描画は ModalShell が body へ） */}
+      {modal === "settings" && <SettingsModal onClose={() => setModal(null)} />}
+      {modal === "snapshot" && <SnapshotModal onClose={() => setModal(null)} />}
     </ShellContext.Provider>
   );
 }

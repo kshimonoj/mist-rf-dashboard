@@ -261,6 +261,7 @@ class PcapRun(Base):
     groups_done = Column(Integer, default=0)
     estimate_seconds = Column(Integer, nullable=True)
     active_capture_id = Column(String, nullable=True)  # 実行中の Mist capture id（後始末用）
+    token_source = Column(String, nullable=True)  # 起動時に使ったトークンの種類（capture / standard）
     radios_json = Column(Text, nullable=True)  # グループ分けに使った無線の一覧
     criteria_json = Column(Text, nullable=True)  # 判定に使った条件
     created_at = Column(DateTime, default=func.now())

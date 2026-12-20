@@ -15,6 +15,7 @@ import {
 import { useMask } from "@/app/providers";
 import { useI18n } from "@/app/i18n";
 import { authErrorKey } from "@/lib/pcap";
+import ModalShell from "./ModalShell";
 
 const MIST_REGIONS = [
   { label: "Global 01", url: "https://api.mist.com/api/v1" },
@@ -73,7 +74,6 @@ export default function EnvironmentsSection() {
   const active = items.find((c) => c.is_active);
 
   const [form, setForm] = useState<FormState | null>(null);
-  const [settingsKey, setSettingsKey] = useState("");
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState<{ msg: string; ok: boolean } | null>(null);
 
@@ -126,7 +126,6 @@ export default function EnvironmentsSection() {
             mist_org_id: form.orgId.trim(),
             mist_base_url: baseUrl,
           },
-          settingsKey || undefined
         );
         showToast(t("env.added"), true);
       } else {
@@ -138,7 +137,6 @@ export default function EnvironmentsSection() {
             mist_org_id: form.orgId.trim(),
             mist_base_url: baseUrl,
           },
-          settingsKey || undefined
         );
         showToast(t("env.updated"), true);
       }
@@ -154,7 +152,7 @@ export default function EnvironmentsSection() {
   const handleDelete = async (c: CredentialItem) => {
     if (!window.confirm(t("env.confirmDelete", { name: c.name }))) return;
     try {
-      await deleteCredential(c.id, settingsKey || undefined);
+      await deleteCredential(c.id);
       await mutate();
       showToast(t("env.deleted", { name: c.name }), true);
     } catch (err) {
@@ -175,7 +173,6 @@ export default function EnvironmentsSection() {
       const result = await activateCredential(
         activateTarget.id,
         { clear_logs: clearLogs, clear_snapshots: clearSnapshots },
-        settingsKey || undefined
       );
       showToast(t("env.switched", { name: String(result.activated) }), true);
       setActivateTarget(null);
@@ -292,22 +289,9 @@ export default function EnvironmentsSection() {
         </table>
       </div>
 
-      {/* Admin key (SETTINGS_SECRET) */}
+      {/* 管理パスワード（SETTINGS_SECRET）の入力欄はサイドバーの 1 か所だけ。ここでは案内だけ出す */}
       {data?.secret_required && (
-        <div>
-          <label className="block text-sm font-mono mb-1" style={{ color: "var(--text-secondary)" }}>
-            Admin Key <span style={{ color: "var(--text-muted)" }}>(SETTINGS_SECRET)</span>
-          </label>
-          <p className="text-[11px] mb-1" style={{ color: "var(--text-muted)" }}>{t("env.secretSidebarHint")}</p>
-          <input
-            type="password"
-            value={settingsKey}
-            onChange={(e) => setSettingsKey(e.target.value)}
-            placeholder={t("env.secretPlaceholder")}
-            className="w-full px-3 py-2 rounded border bg-transparent text-sm font-mono"
-            style={inputStyle}
-          />
-        </div>
+        <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>{t("env.secretSidebarHint")}</p>
       )}
 
       {/* 新規追加ボタン / 追加・編集フォーム */}
@@ -447,18 +431,14 @@ export default function EnvironmentsSection() {
 
       {/* アクティベート確認モーダル */}
       {activateTarget && (
-        <div
-          className="fixed inset-0 z-[60] flex items-center justify-center p-4"
-          style={{ backgroundColor: "rgba(0,0,0,0.7)" }}
-          onClick={(e) => e.target === e.currentTarget && !activating && setActivateTarget(null)}
+        <ModalShell
+          onClose={() => setActivateTarget(null)}
+          title={t("env.switchTitle", { name: activateTarget.name })}
+          widthClass="max-w-md"
+          bodyClass="p-5 space-y-4"
+          dismissible={!activating}
+          zIndex={60}
         >
-          <div
-            className="w-full max-w-md rounded-xl shadow-2xl border p-5 space-y-4"
-            style={{ backgroundColor: "var(--bg-card)", borderColor: "var(--border-cyan)" }}
-          >
-            <h3 className="text-sm font-mono font-semibold" style={{ color: "var(--cyan)" }}>
-              {t("env.switchTitle", { name: activateTarget.name })}
-            </h3>
 
             <div className="text-xs font-mono space-y-1" style={{ color: "var(--text-secondary)" }}>
               <p>{t("env.willDelete")}</p>
@@ -517,8 +497,7 @@ export default function EnvironmentsSection() {
                 {activating ? t("env.switching") : t("env.switch")}
               </button>
             </div>
-          </div>
-        </div>
+        </ModalShell>
       )}
     </div>
   );

@@ -12,6 +12,7 @@ import { toLocalString } from "@/lib/time";
 import { useTimezone } from "@/app/providers";
 import { useI18n } from "@/app/i18n";
 import DownloadLink from "@/app/components/DownloadLink";
+import ModalShell from "@/app/components/ModalShell";
 
 function formatSize(bytes: number | null) {
   if (!bytes) return "-";
@@ -97,14 +98,16 @@ function SlotCard({
 interface SnapshotButtonProps {
   /** ドロップダウンのメニュー項目として表示する(ボタン枠なしの全幅・左寄せ) */
   asMenuItem?: boolean;
+  /** 開く処理を親に任せる（ドロップダウンの中に置くとき。SettingsButton と同じ） */
+  onOpen?: () => void;
 }
 
-export default function SnapshotButton({ asMenuItem }: SnapshotButtonProps = {}) {
+export default function SnapshotButton({ asMenuItem, onOpen }: SnapshotButtonProps = {}) {
   const [open, setOpen] = useState(false);
   return (
     <>
       <button
-        onClick={() => setOpen(true)}
+        onClick={() => (onOpen ? onOpen() : setOpen(true))}
         role={asMenuItem ? "menuitem" : undefined}
         className={
           asMenuItem
@@ -123,7 +126,7 @@ export default function SnapshotButton({ asMenuItem }: SnapshotButtonProps = {})
   );
 }
 
-function SnapshotModal({ onClose }: { onClose: () => void }) {
+export function SnapshotModal({ onClose }: { onClose: () => void }) {
   const router = useRouter();
   const { timezone } = useTimezone();
   const { t } = useI18n();
@@ -168,24 +171,27 @@ function SnapshotModal({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      style={{ backgroundColor: "rgba(0,0,0,0.6)" }}
-      onClick={(e) => e.target === e.currentTarget && onClose()}
-    >
-      <div className="w-full max-w-lg rounded-xl shadow-2xl border flex flex-col"
-        style={{ backgroundColor: "var(--bg-card)", borderColor: "var(--border-cyan)", maxHeight: "90vh" }}>
-        <div className="flex items-center justify-between p-4 border-b flex-shrink-0"
-          style={{ borderColor: "var(--border-cyan)" }}>
-          <h2 className="font-display font-semibold tracking-wider text-sm" style={{ color: "var(--cyan)" }}>
-            SNAPSHOTS
-          </h2>
-          <button onClick={onClose} style={{ color: "var(--text-muted)" }}>
-            <X className="w-5 h-5" />
-          </button>
+    <ModalShell
+      onClose={onClose}
+      title="SNAPSHOTS"
+      widthClass="max-w-lg"
+      bodyClass="p-5 space-y-4"
+      headerExtra={
+        <button onClick={onClose} aria-label={t("common.close")} style={{ color: "var(--text-muted)" }}>
+          <X className="w-5 h-5" />
+        </button>
+      }
+      footer={toast && (
+        <div className="mx-5 mb-4 px-4 py-2 rounded border text-sm font-mono flex-shrink-0"
+          style={{
+            borderColor: toast.ok ? "var(--green)" : "var(--red)",
+            color: toast.ok ? "var(--green)" : "var(--red)",
+            backgroundColor: toast.ok ? "rgba(0,255,128,0.05)" : "rgba(255,68,68,0.05)",
+          }}>
+          {toast.msg}
         </div>
-
-        <div className="p-5 space-y-4 overflow-y-auto">
+      )}
+    >
           <p className="text-xs font-mono" style={{ color: "var(--text-muted)" }}>
             {t("snapshot.desc")}
           </p>
@@ -233,19 +239,6 @@ function SnapshotModal({ onClose }: { onClose: () => void }) {
               onChange={handleUpload}
             />
           </div>
-        </div>
-
-        {toast && (
-          <div className="mx-5 mb-4 px-4 py-2 rounded border text-sm font-mono flex-shrink-0"
-            style={{
-              borderColor: toast.ok ? "var(--green)" : "var(--red)",
-              color: toast.ok ? "var(--green)" : "var(--red)",
-              backgroundColor: toast.ok ? "rgba(0,255,128,0.05)" : "rgba(255,68,68,0.05)",
-            }}>
-            {toast.msg}
-          </div>
-        )}
-      </div>
-    </div>
+    </ModalShell>
   );
 }

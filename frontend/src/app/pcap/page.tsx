@@ -40,7 +40,8 @@ import {
   startPcapRun,
 } from "@/lib/api";
 import {
-  abortReasonKey,
+  abortText,
+  groupErrorText,
   authErrorKey,
   CANDIDATE_LABEL_KEYS,
   CandidateVerdict,
@@ -533,6 +534,8 @@ function RunProgress({ run, onCancelled }: { run: PcapRunInfo; onCancelled: () =
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const active = isRunActive(run.status);
+  const { timezone } = useTimezone();
+  const startedAt = run.started_at ?? run.created_at;
 
   const cancel = async () => {
     setBusy(true);
@@ -554,6 +557,13 @@ function RunProgress({ run, onCancelled }: { run: PcapRunInfo; onCancelled: () =
         <span className="text-xs" style={{ color: "var(--text-primary)" }}>
           {t(`pcap.status.${run.status}`)}
         </span>
+        {startedAt && (
+          <span className="text-xs" style={{ color: "var(--text-muted)" }}>
+            {t(active ? "pcap.progress.startedAt" : "pcap.progress.previous", {
+              at: toLocalDateTimeShort(startedAt, timezone),
+            })}
+          </span>
+        )}
         {active && <Loader2 className="w-4 h-4 animate-spin" style={{ color: "var(--cyan)" }} />}
         {active && (
           <button
@@ -579,13 +589,13 @@ function RunProgress({ run, onCancelled }: { run: PcapRunInfo; onCancelled: () =
             <span style={{ color: "var(--text-primary)" }}>{t(`pcap.gstatus.${g.status}`)}</span>
             <span>{t("pcap.apCount", { n: g.ap_macs.length })}</span>
             {g.num_packets != null && <span>{t("pcap.progress.packets", { n: g.num_packets })}</span>}
-            {g.error && <span style={{ color: "var(--yellow)" }}>{g.error}</span>}
+            {g.error && <span style={{ color: "var(--yellow)" }}>{groupErrorText(g, run.token_source, t)}</span>}
           </li>
         ))}
       </ul>
       {run.abort_reason && (
         <Notice kind={run.status === "cancelled" || run.status === "completed" ? "info" : "error"}>
-          {abortReasonKey(run.abort_reason) ? t(abortReasonKey(run.abort_reason) as string) : run.abort_reason}
+          {abortText(run, t)}
         </Notice>
       )}
       {err && <Notice kind="error">{err}</Notice>}

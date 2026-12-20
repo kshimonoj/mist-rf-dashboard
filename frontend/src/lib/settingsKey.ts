@@ -57,7 +57,7 @@ export function maskedSettingsKey(value: string): string {
 }
 
 /** 書き込み系 API に付けるヘッダ。キーが無ければ付けない（サーバが 401 / 403 で理由を返す） */
-export function settingsKeyHeaders(explicit?: string): Record<string, string> {
-  const key = (explicit ?? getSettingsKey()).trim();
+export function settingsKeyHeaders(): Record<string, string> {
+  const key = getSettingsKey().trim();
   return key ? { "X-Settings-Key": key } : {};
 }

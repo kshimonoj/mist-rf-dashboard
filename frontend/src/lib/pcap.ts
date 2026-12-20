@@ -107,11 +107,47 @@ export function isRunActive(status: string | undefined): boolean {
 export function abortReasonKey(reason: string | null | undefined): string | null {
   if (!reason) return null;
   if (reason.includes("already running")) return "pcap.abort.busy";
-  if (reason.includes("HTTP 403")) return "pcap.abort.forbidden";
   if (reason.includes("cancelled by user")) return "pcap.abort.cancelled";
   if (reason.includes("interrupted by application restart")) return "pcap.abort.interrupted";
   if (reason.includes("after all captures had stopped")) return "pcap.abort.cancelTooLate";
   return null;
+}
+
+/** 中止理由のコード（バックエンドの runner.ABORT_CODES と同じ） */
+export const ABORT_CODES = ["forbidden"] as const;
+
+type TokenSource = "capture" | "standard" | null | undefined;
+type Translate = (key: string, params?: Record<string, string | number>) => string;
+
+function forbiddenKey(source: TokenSource): string {
+  return source === "capture" || source === "standard" ? `pcap.forbidden.${source}` : "pcap.forbidden.unknown";
+}
+
+/**
+ * run の中止理由を画面の文にする。
+ * - コードがあれば、起動時のトークンの種類（token_source）を入れた ja/en の文と案内
+ * - コードが無い（以前に保存した run）なら、知っている文だけ訳し、それ以外は原文をそのまま返す
+ */
+export function abortText(
+  run: { abort_reason?: string | null; abort_code?: string | null; token_source?: TokenSource },
+  t: Translate,
+): string | null {
+  if (run.abort_code === "forbidden") {
+    const hint = run.token_source === "capture" ? "pcap.forbidden.hint.capture" : "pcap.abort.forbidden";
+    return `${t(forbiddenKey(run.token_source))} ${t(hint)}`;
+  }
+  const key = abortReasonKey(run.abort_reason);
+  return key ? t(key) : (run.abort_reason ?? null);
+}
+
+/** グループ行のエラー。コードがあれば短い文、無ければ原文 */
+export function groupErrorText(
+  g: { error?: string | null; error_code?: string | null },
+  tokenSource: TokenSource,
+  t: Translate,
+): string | null {
+  if (g.error_code === "forbidden") return t(forbiddenKey(tokenSource));
+  return g.error ?? null;
 }
 
 /** 判定理由のコード（バックエンドの analysis.REASON_CODES と同じ） */

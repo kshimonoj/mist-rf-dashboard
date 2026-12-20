@@ -32,7 +32,11 @@ URL_POLL_SECONDS = 5
 OWNERSHIP_WINDOW_SECONDS = 30
 
 ABORT_BUSY = "another capture is already running on this site (not stopped)"
-ABORT_FORBIDDEN = "capture token is not permitted (HTTP 403)"
+#: 中止理由のコード。画面はこのコードと run の token_source から ja/en の文を作る
+ABORT_FORBIDDEN = "forbidden"
+#: コード化する前に保存した中止理由（読み取り時の照合用）
+ABORT_FORBIDDEN_LEGACY = "capture token is not permitted (HTTP 403)"
+ABORT_CODES = frozenset({ABORT_FORBIDDEN})
 CANCEL_AFTER_CAPTURE = "cancel requested after all captures had stopped; results kept"
 
 

@@ -706,12 +706,11 @@ async function credentialsRequest<T>(
   path: string,
   method: string,
   body?: unknown,
-  settingsKey?: string
 ): Promise<T> {
-  // 画面の入力欄が空なら、サイドバーで入力した設定キー（sessionStorage）を使う
+  // 管理パスワードはサイドバーで入力した値（sessionStorage）だけを使う
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
-    ...settingsKeyHeaders(settingsKey || undefined),
+    ...settingsKeyHeaders(),
   };
   const res = await fetch(`${API_BASE}${path}`, {
     method,
@@ -733,28 +732,22 @@ export interface CredentialInput {
   mist_base_url: string;
 }
 
-export const createCredential = (body: CredentialInput, settingsKey?: string) =>
-  credentialsRequest<CredentialItem>("/api/credentials", "POST", body, settingsKey);
+export const createCredential = (body: CredentialInput) =>
+  credentialsRequest<CredentialItem>("/api/credentials", "POST", body);
 
 export const updateCredential = (
   id: number,
   body: Partial<CredentialInput>,
-  settingsKey?: string
-) => credentialsRequest<CredentialItem>(`/api/credentials/${id}`, "PUT", body, settingsKey);
+) => credentialsRequest<CredentialItem>(`/api/credentials/${id}`, "PUT", body);
 
-export const deleteCredential = (id: number, settingsKey?: string) =>
-  credentialsRequest<{ status: string; deleted: number }>(
-    `/api/credentials/${id}`, "DELETE", undefined, settingsKey
-  );
+export const deleteCredential = (id: number) =>
+  credentialsRequest<{ status: string; deleted: number }>(`/api/credentials/${id}`, "DELETE");
 
 export const activateCredential = (
   id: number,
   body: { clear_logs: boolean; clear_snapshots: boolean },
-  settingsKey?: string
 ) =>
-  credentialsRequest<{ status: string; activated: string }>(
-    `/api/credentials/${id}/activate`, "POST", body, settingsKey
-  );
+  credentialsRequest<{ status: string; activated: string }>(`/api/credentials/${id}/activate`, "POST", body);
 
 // ── Hang AP analysis (/api/hangap) ────────────────────────────────────────────
 // 結果の整形（列・順序・書式）は API が返すものをそのまま使う。ここで再計算・
@@ -1950,6 +1943,8 @@ export interface PcapGroupInfo {
   invalid_aps: Record<string, number> | null;
   accepted_ap_macs: string[] | null;
   error: string | null;
+  /** コード化したエラー（以前の run では無い） */
+  error_code?: string | null;
 }
 
 export interface PcapRunInfo {
@@ -1957,6 +1952,10 @@ export interface PcapRunInfo {
   site_id: string;
   status: string;
   abort_reason: string | null;
+  /** コード化した中止理由（以前の run では null） */
+  abort_code?: string | null;
+  /** 起動時に使ったトークンの種類（以前の run では null） */
+  token_source?: "capture" | "standard" | null;
   seconds: number;
   groups_total: number;
   groups_done: number;

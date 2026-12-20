@@ -9,7 +9,7 @@ import { test } from "node:test";
 
 import {
   VERDICT_STYLES, verdictStyle, defaultChecked, CANDIDATE_LABEL_KEYS, hourBoundaries,
-  SETTINGS_KEY_ENDPOINTS, authErrorKey, abortReasonKey, isRunActive,
+  SETTINGS_KEY_ENDPOINTS, authErrorKey, abortReasonKey, isRunActive, abortText, groupErrorText,
 } from "../src/lib/pcap.ts";
 import {
   getSettingsKey, setSettingsKey, maskedSettingsKey, settingsKeyHeaders, SETTINGS_KEY_STORAGE,
@@ -98,7 +98,8 @@ test("401 / 403 はそれぞれ別の理由を出す", () => {
 
 test("中止理由の対応（他の人が実行中・権限不足）", () => {
   assert.equal(abortReasonKey("another capture is already running on this site (not stopped)"), "pcap.abort.busy");
-  assert.equal(abortReasonKey("capture token is not permitted (HTTP 403)"), "pcap.abort.forbidden");
+  // 以前の 403 の英文は訳さず原文のまま出す（どちらのトークンか分からないため）
+  assert.equal(abortReasonKey("capture token is not permitted (HTTP 403)"), null);
   assert.equal(abortReasonKey("cancel requested after all captures had stopped; results kept"), "pcap.abort.cancelTooLate");
   assert.equal(abortReasonKey("something else"), null);
   assert.equal(isRunActive("running"), true);
@@ -170,7 +171,6 @@ test("管理パスワード: 表示名と 401/403 の文が新しい名前、ヘ
 });
 
 test("キャプチャ用トークンは任意: 403 の中止理由は Helpdesk 権限の案内になる", () => {
-  assert.equal(abortReasonKey("capture token is not permitted (HTTP 403)"), "pcap.abort.forbidden");
   assert.equal(ja["pcap.abort.forbidden"],
     "キャプチャには Helpdesk 以上の権限のトークンが必要です。標準のトークンを Helpdesk 権限のものにするか、キャプチャ用トークンを登録してください");
   assert.match(en["pcap.abort.forbidden"], /Helpdesk/);
@@ -178,4 +178,73 @@ test("キャプチャ用トークンは任意: 403 の中止理由は Helpdesk �
   assert.match(ja["pcap.token.notConfigured"], /標準のトークン/);
   assert.match(ja["pcap.cand.help"], /サイト全体で端末の記録が無い時間帯は判定に使いません/);
   assert.match(en["pcap.cand.help"], /no client records anywhere in the site/);
+});
+
+const tJa = (key, params = {}) => (ja[key] ?? key).replace(/\{(\w+)\}/g, (_m, k) => String(params[k] ?? ""));
+const tEn = (key, params = {}) => (en[key] ?? key).replace(/\{(\w+)\}/g, (_m, k) => String(params[k] ?? ""));
+
+test("403 の中止理由には、起動に使ったトークンの種類が入る（ja/en）。以前の run は原文のまま", () => {
+  const std = abortText({ abort_code: "forbidden", token_source: "standard", abort_reason: "forbidden" }, tJa);
+  assert.match(std, /^標準のトークンでは権限が足りません（HTTP 403）。/);
+  assert.match(std, /Helpdesk/);
+  const cap = abortText({ abort_code: "forbidden", token_source: "capture", abort_reason: "forbidden" }, tJa);
+  assert.match(cap, /^キャプチャ用トークンでは権限が足りません（HTTP 403）。/);
+  assert.match(abortText({ abort_code: "forbidden", token_source: "standard" }, tEn), /^The standard token does not have enough permission \(HTTP 403\)/);
+  assert.match(abortText({ abort_code: "forbidden", token_source: "capture" }, tEn), /^The capture token does not have enough permission \(HTTP 403\)/);
+  assert.match(abortText({ abort_code: "forbidden", token_source: null }, tJa), /^トークンの権限が足りません/);
+  // 以前に保存した run（コード無し）
+  const legacy = "capture token is not permitted (HTTP 403)";
+  assert.equal(abortText({ abort_code: null, token_source: null, abort_reason: legacy }, tJa), legacy);
+  assert.equal(abortText({ abort_reason: "cancelled by user" }, tJa), ja["pcap.abort.cancelled"]);
+  assert.equal(abortText({ abort_reason: null }, tJa), null);
+  // グループ行
+  assert.equal(groupErrorText({ error: "forbidden", error_code: "forbidden" }, "standard", tJa), ja["pcap.forbidden.standard"]);
+  assert.equal(groupErrorText({ error: legacy }, null, tJa), legacy);
+  assert.equal(ja["pcap.progress.previous"].replace("{at}", "12/20 09:05"), "前回の実行（12/20 09:05）");
+  assert.match(en["pcap.progress.previous"], /Previous run/);
+});
+
+test("管理パスワードの入力欄はサイドバーの 1 か所だけ。書き込みはすべて sessionStorage の値を送る", () => {
+  const env = readFileSync(new URL("../src/app/components/EnvironmentsSection.tsx", import.meta.url), "utf8");
+  const shell = readFileSync(new URL("../src/app/components/AppShell.tsx", import.meta.url), "utf8");
+  const api = readFileSync(new URL("../src/lib/api.ts", import.meta.url), "utf8");
+  const src = readFileSync(new URL("../src/lib/settingsKey.ts", import.meta.url), "utf8");
+  // 環境設定の欄は削除済み（案内だけ）
+  assert.ok(!/Admin Key/.test(env));
+  assert.ok(!/setSettingsKey|settingsKey/.test(env));
+  assert.match(ja["env.secretSidebarHint"], /サイドバー下部で入力します/);
+  // サイドバーには入力欄がある
+  assert.match(shell, /setSettingsKey\(/);
+  // ヘッダは引数なしの settingsKeyHeaders() だけで作る（画面ごとの値で上書きできない）
+  assert.match(src, /export function settingsKeyHeaders\(\): Record<string, string>/);
+  const calls = api.match(/settingsKeyHeaders\([^)]*\)/g) ?? [];
+  assert.ok(calls.length >= 2);
+  for (const c of calls) assert.equal(c, "settingsKeyHeaders()");
+  assert.ok(!/X-Settings-Key/.test(api.replace(/^\s*\/\/.*$/gm, "")));
+  // 認証情報の書き込み関数は管理パスワードを引数に取らない
+  for (const fn of ["createCredential", "updateCredential", "deleteCredential", "activateCredential"]) {
+    const m = api.match(new RegExp(`export const ${fn} = \\(([^)]*)\\)`));
+    assert.ok(m, fn);
+    assert.ok(!/settingsKey/i.test(m[1]), fn);
+  }
+});
+
+test("モーダルは body へポータルで描画し、上部バーの backdrop-filter の影響を受けない", () => {
+  const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
+  const shell = read("../src/app/components/ModalShell.tsx");
+  assert.match(shell, /createPortal\(/);
+  assert.match(shell, /document\.body/);
+  assert.match(shell, /role="dialog"/);
+  assert.match(shell, /e\.key !== "Escape"/);
+  assert.match(shell, /100dvh/);
+  for (const f of ["SettingsModal.tsx", "SnapshotModal.tsx", "EnvironmentsSection.tsx"]) {
+    const src = read(`../src/app/components/${f}`);
+    assert.match(src, /<ModalShell/, f);
+    assert.ok(!/fixed inset-0/.test(src), f);
+  }
+  // 開閉状態はドロップダウンの外（AppShell）で持ち、メニューは開くときに閉じる
+  const app = read("../src/app/components/AppShell.tsx");
+  assert.match(app, /onOpen=\{\(\) => \{ close\(\); setModal\("settings"\); \}\}/);
+  assert.match(app, /onOpen=\{\(\) => \{ close\(\); setModal\("snapshot"\); \}\}/);
+  assert.match(app, /modal === "settings" && <SettingsModal/);
 });

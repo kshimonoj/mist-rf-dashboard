@@ -7,18 +7,24 @@ import { fetchSettings, fetchAllSites, updateSettings, pollNow } from "@/lib/api
 import { useTimezone } from "@/app/providers";
 import { useI18n } from "@/app/i18n";
 import EnvironmentsSection from "./EnvironmentsSection";
+import ModalShell from "./ModalShell";
 
 interface SettingsButtonProps {
   /** ドロップダウンのメニュー項目として表示する(ボタン枠なしの全幅・左寄せ) */
   asMenuItem?: boolean;
+  /**
+   * 開く処理を親に任せる。ドロップダウンの中に置くときに使う（メニューを閉じるとこのボタンごと消えるため、
+   * モーダルの開閉状態は親が持つ）。省略時はこのボタン自身が開閉を持つ
+   */
+  onOpen?: () => void;
 }
 
-export default function SettingsButton({ asMenuItem }: SettingsButtonProps = {}) {
+export default function SettingsButton({ asMenuItem, onOpen }: SettingsButtonProps = {}) {
   const [open, setOpen] = useState(false);
   return (
     <>
       <button
-        onClick={() => setOpen(true)}
+        onClick={() => (onOpen ? onOpen() : setOpen(true))}
         role={asMenuItem ? "menuitem" : undefined}
         className={
           asMenuItem
@@ -37,7 +43,7 @@ export default function SettingsButton({ asMenuItem }: SettingsButtonProps = {})
   );
 }
 
-function SettingsModal({ onClose }: { onClose: () => void }) {
+export function SettingsModal({ onClose }: { onClose: () => void }) {
   const { setTimezone: setGlobalTimezone } = useTimezone();
   const { t } = useI18n();
   const { data, mutate } = useSWR("settings", fetchSettings);
@@ -162,32 +168,28 @@ function SettingsModal({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      style={{ backgroundColor: "rgba(0,0,0,0.6)" }}
-      onClick={(e) => e.target === e.currentTarget && onClose()}
-    >
-      <div
-        className="w-full max-w-2xl rounded-xl shadow-2xl border flex flex-col"
-        style={{
-          backgroundColor: "var(--bg-card)",
-          borderColor: "var(--border-cyan)",
-          maxHeight: "90vh",
-        }}
-      >
+    <ModalShell
+      onClose={onClose}
+      title="SETTINGS"
+      widthClass="max-w-2xl"
+      headerExtra={
+        <button onClick={onClose} aria-label={t("common.close")} style={{ color: "var(--text-muted)" }}>
+          <X className="w-5 h-5" />
+        </button>
+      }
+      footer={toast && (
         <div
-          className="flex items-center justify-between p-4 border-b flex-shrink-0"
-          style={{ borderColor: "var(--border-cyan)" }}
+          className="mx-5 mb-4 px-4 py-2 rounded border text-sm font-mono flex-shrink-0"
+          style={{
+            borderColor: toast.ok ? "var(--green)" : "var(--red)",
+            color: toast.ok ? "var(--green)" : "var(--red)",
+            backgroundColor: toast.ok ? "rgba(0,255,128,0.05)" : "rgba(255,68,68,0.05)",
+          }}
         >
-          <h2 className="font-display font-semibold tracking-wider text-sm" style={{ color: "var(--cyan)" }}>
-            SETTINGS
-          </h2>
-          <button onClick={onClose} style={{ color: "var(--text-muted)" }}>
-            <X className="w-5 h-5" />
-          </button>
+          {toast.msg}
         </div>
-
-        <div className="p-5 space-y-6 overflow-y-auto">
+      )}
+    >
           {/* Environments (Mist 接続情報の管理・切り替え) */}
           <EnvironmentsSection />
 
@@ -456,21 +458,6 @@ function SettingsModal({ onClose }: { onClose: () => void }) {
               {saving ? "Applying..." : "Apply"}
             </button>
           </div>
-        </div>
-
-        {toast && (
-          <div
-            className="mx-5 mb-4 px-4 py-2 rounded border text-sm font-mono flex-shrink-0"
-            style={{
-              borderColor: toast.ok ? "var(--green)" : "var(--red)",
-              color: toast.ok ? "var(--green)" : "var(--red)",
-              backgroundColor: toast.ok ? "rgba(0,255,128,0.05)" : "rgba(255,68,68,0.05)",
-            }}
-          >
-            {toast.msg}
-          </div>
-        )}
-      </div>
-    </div>
+    </ModalShell>
   );
 }
