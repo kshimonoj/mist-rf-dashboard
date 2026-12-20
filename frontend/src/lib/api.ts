@@ -2128,6 +2128,9 @@ export interface LoopDetectedAp extends LoopApRef {
   channel?: number | null;
   cycle: number;
   at?: string;
+  /** ビーコン確認（48番）の聞き手の台数と、聞き手が拾った他のビーコンの件数 */
+  listeners?: number;
+  other_beacons?: number | null;
 }
 
 export interface LoopSummary {
@@ -2159,11 +2162,27 @@ export interface LoopSummary {
   finished_at: string | null;
 }
 
+/** ビーコン確認（48番。他の AP のスキャン無線で、対象のビーコンが聞こえるか） */
+export interface LoopBeaconCheck {
+  /** heard = 静か（電波は出ている）/ not_heard = 検出 / unverifiable = 確認不可 */
+  result: "heard" | "not_heard" | "unverifiable" | string;
+  /** 確認不可の理由のコード（画面で ja/en の文にする） */
+  reason: string | null;
+  target_beacons: number | null;
+  other_beacons: number | null;
+  channel?: number | null;
+  bandwidth?: number | null;
+  listeners: LoopApRef[];
+  control: (LoopApRef & { channel: number }) | null;
+  run_id: string | null;
+}
+
 export interface LoopApCount extends LoopApRef {
   channel: number | null;
   count: number | null;
   recaptured: boolean;
   recapture_count: number | null;
+  beacon?: LoopBeaconCheck;
 }
 
 export interface LoopCycle {
@@ -2179,7 +2198,11 @@ export interface LoopCycle {
   counts: LoopApCount[];
   recaptures: (LoopApRef & { run_id: string; count: number | null })[];
   pcap_run_id: string | null;
-  files: { run_id: string; capture_id: string; group: number; ap_macs: string[]; file_bytes: number | null }[];
+  files: {
+    run_id: string; capture_id: string; group: number; ap_macs: string[]; file_bytes: number | null;
+    /** capture = 件数のキャプチャ / beacon = ビーコン確認（ap_macs は聞き手） */
+    kind?: "capture" | "beacon";
+  }[];
 }
 
 export interface LoopDetail extends LoopSummary {

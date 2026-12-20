@@ -12,6 +12,7 @@ import {
   LOOP_PHASES, LOOP_STATUSES, LOOP_STOP_CODES, BOOT_REASONS, CYCLE_STATUSES,
   phaseKey, statusKey, stopKey, bootReasonKey, cycleStatusKey, isLoopActive,
   formatDuration, secondsSince, secondsUntil, navBadge, isAlertStop,
+  apVerdict, verdictKey, verdictColor, beaconReasonKey, cycleVerdictCounts, AP_VERDICTS, BEACON_REASONS,
 } from "../src/lib/radioLoop.ts";
 import { ja } from "../src/lib/i18n/ja.ts";
 import { en } from "../src/lib/i18n/en.ts";
@@ -131,4 +132,73 @@ test("画面: タブ 2 つ、確認のチェックが必須、/pcap は /radio-c
   assert.match(cfg, /source: "\/pcap", destination: "\/radio-check"/);
   const shell = read("../src/app/components/AppShell.tsx");
   assert.match(shell, /item\.id === "radiocheck" \? radioBadge/);
+});
+
+
+// ---------------------------------------------------------------------------
+// ビーコン確認（48番）
+
+test("AP の判定: 正常・取り直しで回復・静か・確認不可・検出・途中", () => {
+  assert.equal(apVerdict({ count: 3, recaptured: false, recapture_count: null }), "ok");
+  assert.equal(apVerdict({ count: 0, recaptured: true, recapture_count: 2 }), "recovered");
+  assert.equal(apVerdict({ count: 0, recaptured: true, recapture_count: 0, beacon: { result: "heard" } }), "quiet");
+  assert.equal(apVerdict({ count: 0, recaptured: true, recapture_count: 0, beacon: { result: "not_heard" } }), "detected");
+  assert.equal(apVerdict({ count: 0, recaptured: true, recapture_count: 0, beacon: { result: "unverifiable" } }), "unverifiable");
+  // 取り直し・ビーコン確認の途中、未計測
+  assert.equal(apVerdict({ count: 0, recaptured: false, recapture_count: null }), "pending");
+  assert.equal(apVerdict({ count: 0, recaptured: true, recapture_count: null }), "pending");
+  assert.equal(apVerdict({ count: 0, recaptured: true, recapture_count: 0 }), "pending");
+  assert.equal(apVerdict({ count: null, recaptured: false, recapture_count: null }), "pending");
+  // 47 番の記録（beacon なし）で取り直しも 0 件 → 判定は出さない（検出の印はループの detected で出る）
+  assert.equal(apVerdict({ count: 0, recaptured: true, recapture_count: 0, beacon: null }), "pending");
+});
+
+test("判定の色: 検出 = 赤、確認不可 = 黄、静か = シアン", () => {
+  assert.equal(verdictColor("detected"), "var(--red)");
+  assert.equal(verdictColor("unverifiable"), "var(--yellow)");
+  assert.equal(verdictColor("quiet"), "var(--cyan)");
+  assert.equal(verdictColor("ok"), "var(--green)");
+});
+
+test("周回の静か・確認不可・検出の台数", () => {
+  const z = { count: 0, recaptured: true, recapture_count: 0 };
+  assert.deepEqual(cycleVerdictCounts([
+    { count: 5 }, { ...z, beacon: { result: "heard" } }, { ...z, beacon: { result: "heard" } },
+    { ...z, beacon: { result: "unverifiable" } }, { ...z, beacon: { result: "not_heard" } },
+  ]), { quiet: 2, unverifiable: 1, detected: 1 });
+  assert.deepEqual(cycleVerdictCounts([]), { quiet: 0, unverifiable: 0, detected: 0 });
+});
+
+test("ビーコン確認の段階・結果・理由のコードがバックエンドと一致し、ja / en の文がある", () => {
+  const bc = read("../../backend/pcap/beacon.py");
+  for (const r of BEACON_REASONS) assert.match(bc, new RegExp(`R_\\w+ = "${r}"`), r);
+  for (const r of ["heard", "not_heard", "unverifiable"]) assert.match(bc, new RegExp(`= "${r}"`), r);
+  const reasonDefs = [...bc.matchAll(/^R_\w+ = "(\w+)"/gm)].map((m) => m[1]);
+  assert.deepEqual([...reasonDefs].sort(), [...BEACON_REASONS].sort());
+  assert.match(read("../../backend/pcap/loop.py"), /PHASE_BEACON_CHECK = "beacon_check"/);
+  const keys = [
+    ...AP_VERDICTS.map(verdictKey), ...BEACON_REASONS.map(beaconReasonKey), beaconReasonKey("nope"),
+    "rc.phase.beacon_check", "rc.counts.verdict", "rc.counts.beacon", "rc.beacon.heard", "rc.beacon.notHeard",
+    "rc.beacon.control", "rc.cycles.quiet", "rc.cycles.unverifiable", "rc.cycles.beaconFile",
+    "rc.detected.listeners", "rc.explain.summary", "rc.explain.capture", "rc.explain.recapture",
+    "rc.explain.beacon", "rc.explain.quiet", "rc.explain.detected", "rc.explain.unverifiable", "rc.explain.limit",
+  ];
+  for (const k of keys) {
+    assert.ok(ja[k], `ja ${k}`);
+    assert.ok(en[k], `en ${k}`);
+  }
+  assert.equal(beaconReasonKey("nope"), "rc.beaconReason.unknown");
+  assert.equal(ja["rc.verdict.quiet"], "静か（電波は出ている）");
+  assert.equal(ja["rc.verdict.unverifiable"], "確認不可");
+  assert.equal(ja["rc.verdict.detected"], "検出");
+});
+
+test("画面: 件数の表に判定とビーコン確認の列、周回に静か・確認不可、判定の流れの折りたたみ", () => {
+  const src = read("../src/app/components/RadioLoopTab.tsx");
+  assert.match(src, /rc\.counts\.verdict/);
+  assert.match(src, /rc\.counts\.beacon/);
+  assert.match(src, /rc\.cycles\.unverifiable/);
+  assert.match(src, /rc\.cycles\.beaconFile/);
+  assert.match(src, /<LoopExplain \/>/);
+  assert.match(src, /<details/);
 });

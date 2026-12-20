@@ -43,7 +43,7 @@ export function validateLoopForm(input: LoopFormInput): LoopFormResult {
 // 状態・段階・止まった理由
 // ---------------------------------------------------------------------------
 
-export const LOOP_PHASES = ["restarting", "booting", "settling", "capturing", "recapturing"] as const;
+export const LOOP_PHASES = ["restarting", "booting", "settling", "capturing", "recapturing", "beacon_check"] as const;
 export const LOOP_STATUSES = [
   "queued", "running", "completed", "detected", "failed", "cancelled", "interrupted",
 ] as const;
@@ -93,6 +93,78 @@ export function statusColor(status: string | null | undefined): string {
     case "running": return "var(--cyan)";
     default: return "var(--text-muted)";
   }
+}
+
+// ---------------------------------------------------------------------------
+// AP ごとの判定（48番: 0 件の AP はビーコン確認の結果で「静か」「確認不可」「検出」に分ける）
+// ---------------------------------------------------------------------------
+
+/** ビーコン確認が「確認不可」になった理由（backend/pcap/beacon.py の R_*） */
+export const BEACON_REASONS = [
+  "no_listeners", "models_unavailable", "stats_failed", "target_no_radio", "channel_not_applied",
+  "listeners_rejected", "nothing_received", "capture_failed",
+] as const;
+
+/**
+ * 1 台の AP の判定。
+ * - ok: 10 秒のキャプチャで 1 件以上
+ * - recovered: 0 件だったが単独 30 秒の取り直しで 1 件以上
+ * - quiet: 取り直しも 0 件だが、他の AP のスキャン無線にビーコンが聞こえた（静か。電波は出ている）
+ * - unverifiable: 取り直しも 0 件で、ビーコンを確かめられなかった（止めない。黄）
+ * - detected: 聞き手がいて、対象のビーコンが聞こえなかった（赤。ループは止まる）
+ * - pending: 取り直し・ビーコン確認の途中、または記録が無い
+ */
+export type ApVerdict = "ok" | "recovered" | "quiet" | "unverifiable" | "detected" | "pending";
+export const AP_VERDICTS: readonly ApVerdict[] = ["ok", "recovered", "quiet", "unverifiable", "detected", "pending"];
+
+export interface ApCountLike {
+  count: number | null;
+  recaptured?: boolean;
+  recapture_count?: number | null;
+  beacon?: { result?: string | null } | null;
+}
+
+export function apVerdict(c: ApCountLike): ApVerdict {
+  if (c.count !== null && c.count > 0) return "ok";
+  if (c.count === null) return "pending";
+  if (!c.recaptured || c.recapture_count === null || c.recapture_count === undefined) return "pending";
+  if (c.recapture_count > 0) return "recovered";
+  const r = c.beacon?.result;
+  if (r === "heard") return "quiet";
+  if (r === "not_heard") return "detected";
+  if (r === "unverifiable") return "unverifiable";
+  return "pending";
+}
+
+export function verdictKey(v: ApVerdict): string {
+  return `rc.verdict.${v}`;
+}
+
+/** 判定の色。検出 = 赤、確認不可 = 黄、静か = シアン、正常・回復 = 緑 */
+export function verdictColor(v: ApVerdict): string {
+  switch (v) {
+    case "detected": return "var(--red)";
+    case "unverifiable": return "var(--yellow)";
+    case "quiet": return "var(--cyan)";
+    case "ok":
+    case "recovered": return "var(--green)";
+    default: return "var(--text-muted)";
+  }
+}
+
+export function beaconReasonKey(reason: string | null | undefined): string {
+  return reason && (BEACON_REASONS as readonly string[]).includes(reason)
+    ? `rc.beaconReason.${reason}` : "rc.beaconReason.unknown";
+}
+
+/** 周回の中の「静か」「確認不可」「検出」の台数（周回の見出しに出す） */
+export function cycleVerdictCounts(counts: ApCountLike[]): { quiet: number; unverifiable: number; detected: number } {
+  const out = { quiet: 0, unverifiable: 0, detected: 0 };
+  for (const c of counts) {
+    const v = apVerdict(c);
+    if (v === "quiet" || v === "unverifiable" || v === "detected") out[v] += 1;
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------

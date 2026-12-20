@@ -823,17 +823,51 @@ force-stopping and deleting a test need the admin password (`SETTINGS_SECRET`).
    (checked every 20 seconds). Then wait **120 seconds** more.
 3. Capture 5GHz on all APs: at most **10 seconds**, 10 packets per AP. If Mist ends the capture
    by itself earlier, the test moves on.
-4. An AP with **0 packets** is captured again **alone for 30 seconds**. If it is still 0, the test
-   stops and the AP is shown in red.
-5. A cycle with no such AP passes. Its pcapng files are deleted; only the counts are kept.
+4. An AP with **0 packets** is captured again **alone for 30 seconds**.
+5. If it is still 0, a **beacon check** runs: the dedicated scanning radios of other APs in the site
+   (up to 6, nearest first on the same floor) are tuned to that AP's 5GHz channel and bandwidth and
+   capture only beacons for **10 seconds** (`type: "scan"`, with `channel` / `width` /
+   `tcpdump_expression` set per AP). Scanning radios do not affect client traffic.
+   - The AP's beacons were heard → **Quiet (radio is on air)**. Recorded; the test continues.
+   - The listeners on the AP's channel were accepted and the listeners as a whole (including the
+     control) received other beacons, but none from the AP → **Detected**. The test stops and the AP
+     is shown in red.
+   - No listener, the channel was not set as requested, the listeners received nothing, or the
+     capture failed → **Unverified**. Recorded in yellow; the test continues (it does not stop). The
+     pcapng files of that cycle are kept.
+6. A cycle with no detection passes. If nothing was unverified, its pcapng files are deleted; only
+   the counts and verdicts are kept.
+
+**Why beacons.** An AP does not put its own beacons in its own capture. Right after a restart there
+are no clients, so an AP with no other AP on its channel shows 0 packets on 5GHz even when it is
+healthy. Without the beacon check, long tests on quiet sites would stop early.
+
+**Beacon check details**
+
+- Listeners are the other connected APs whose model has a scanning radio (`has_scanning_radio` in
+  `GET /const/device_models`).
+- With 2 or more listeners, the farthest one is used as a **control** and tuned to the channel of
+  the nearest listener. This confirms that the listeners could receive even when no other AP is on
+  the target channel.
+- The top-level `channel` in the response can come back as `"7"`, so the per-AP channel is checked
+  in `pcap_aps` of the capture list.
+- A beacon belongs to the AP's 5GHz radio by the Mist BSSID rule (only the last hex digit differs
+  from the radio MAC).
+- The transmit counter (`radio_stat.band_5.tx_pkts`) is not used: it stays 0 on AP45, does not count
+  beacons on AP47, and the stats are updated about every 60 seconds.
+- The beacon check pcapng also contains beacons and SSIDs of nearby APs (including other
+  organizations' APs).
+- Limit: a failure where beacons are still sent but clients are not accepted cannot be found this
+  way. If only the control listener picked up other beacons and the listeners on the AP's channel
+  could not receive, the test may stop as "Detected" by mistake (an error on the stopping side).
 
 **Stop conditions**
 
 | Result | When |
 |---|---|
-| Detected (red) | an AP still has 0 packets after the 30-second recapture |
-| Completed (nothing detected) | the time limit or the max cycles was reached |
-| Failed | before restarting, an AP is not connected or has no usable 5GHz radio (**nothing is restarted**); not all APs came back within **15 minutes**; restart or capture refused (403); someone else's capture was running; the AP stats or the capture result could not be read |
+| Detected (red) | an AP still has 0 packets after the 30-second recapture and its beacons are not heard by other APs' scanning radios |
+| Completed (nothing detected) | the time limit or the max cycles was reached (APs recorded as Quiet or Unverified still end as Completed) |
+| Failed | before restarting, an AP is not connected or has no usable 5GHz radio (**nothing is restarted**); not all APs came back within **15 minutes**; restart or capture (including the beacon check) refused (403); someone else's capture was running; the AP stats or the result of the counting capture could not be read |
 | Force stopped | the **Force stop** button was pressed (works in every phase) |
 | Interrupted | the dashboard backend restarted during the test (it does not resume) |
 
@@ -848,9 +882,13 @@ downloaded from the cycle details while the demo mask is off.
 - Only **one** reboot loop test runs at a time, and a site running a single capture or a reboot
   loop test does not accept the other.
 - Mist allows 5,000 API calls per hour per token. One cycle uses roughly
-  `APs + 20 + groups × 21` calls: about 43 for a 4-AP site (one group), and about 520 for a site
-  with 250 APs in 12 groups. With a 10-minute cycle, the 250-AP case stays near 3,100 calls an hour.
-  Keep in mind that the polling of this dashboard also uses its token.
+  `APs + 20 + groups × 21 + recaptured APs × 32 + beacon checks × 16` calls: for a 4-AP site (one
+  group), about 43 with no 0-packet AP and about 90 when one AP goes through the recapture and the
+  beacon check (about 680 an hour with an 8-minute cycle). For a site with 250 APs in 12 groups,
+  about 520, and about 610 when two APs reach the beacon check (about 3,700 an hour with a
+  10-minute cycle). Keep in mind that the polling of this dashboard also uses its token.
+- Each beacon check adds about 1 minute to the cycle (the 10-second capture plus the wait until the
+  file appears in the capture list).
 
 **The test runs on the server.** Closing the browser does not stop it; reopening the page shows
 the progress. While a test runs, the **Radio Stuck Check** item in the left navigation shows a dot;
@@ -1073,6 +1111,7 @@ endpoints in use:
 | `DELETE /sites/{site_id}/pcaps/capture` | Stop the running capture (Helpdesk or higher) |
 | `GET /sites/{site_id}/pcaps` | List captures and their download URLs |
 | `POST /sites/{site_id}/devices/{device_id}/restart` | Restart an AP (reboot loop test; Helpdesk or higher) |
+| `GET /const/device_models` | Whether each model has a scanning radio (beacon check of the reboot loop test) |
 
 > All endpoints are called with `Authorization: Token <api_token>`. See the [official Mist API
 > reference](https://www.juniper.net/documentation/us/en/software/mist/api/http/api/introduction)

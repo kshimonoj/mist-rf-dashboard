@@ -699,13 +699,18 @@ def get_loop(loop_id: str) -> dict[str, Any]:
         items = []
         for c in cycles:
             recaps = store.loads(c.recaptures_json, [])
-            run_ids = [r for r in [c.pcap_run_id] + [x.get("run_id") for x in recaps] if r]
+            counts = store.loads(c.counts_json, {})
+            # ビーコン確認（48番）の run。ファイルは「ビーコン確認」として区別して出す
+            beacon_runs = {str((v.get("beacon") or {}).get("run_id")) for v in counts.values()
+                           if isinstance(v, dict) and (v.get("beacon") or {}).get("run_id")}
+            run_ids = [r for r in [c.pcap_run_id] + [x.get("run_id") for x in recaps] + sorted(beacon_runs) if r]
             files = []
             if run_ids:
                 for g in (db.query(PcapGroup).filter(PcapGroup.run_id.in_(run_ids), PcapGroup.file_name.isnot(None))
                           .order_by(PcapGroup.id.asc()).all()):
                     files.append({"run_id": g.run_id, "capture_id": g.capture_id, "group": g.group_index,
-                                  "ap_macs": store.loads(g.ap_macs, []), "file_bytes": g.file_bytes})
+                                  "ap_macs": store.loads(g.ap_macs, []), "file_bytes": g.file_bytes,
+                                  "kind": "beacon" if g.run_id in beacon_runs else "capture"})
             items.append({
                 "cycle": c.cycle_no, "status": c.status, "error": c.error,
                 "restart_sent_at": fmt_dt(c.restart_sent_at) if c.restart_sent_at else None,
@@ -715,7 +720,7 @@ def get_loop(loop_id: str) -> dict[str, Any]:
                 "finished_at": fmt_dt(c.finished_at) if c.finished_at else None,
                 # 画面のマスク（lib/mask.ts）はキー名で置き換え、辞書のキーは置き換えない。MAC は値として返す
                 "resent": [{"ap_mac": m} for m in store.loads(c.resent_ap_macs, [])],
-                "counts": [{"ap_mac": m, **v} for m, v in sorted(store.loads(c.counts_json, {}).items())],
+                "counts": [{"ap_mac": m, **v} for m, v in sorted(counts.items())],
                 "recaptures": recaps,
                 "pcap_run_id": c.pcap_run_id,
                 "files": files,

@@ -138,6 +138,10 @@ class CaptureRunner:
             ts /= 1000.0  # ミリ秒
         return ts >= post_wall - OWNERSHIP_WINDOW_SECONDS
 
+    def body_for(self, group: Group) -> dict[str, Any]:
+        """起動の本文。ビーコン確認（pcap/beacon.py）は scan の本文に差し替える。"""
+        return capture_body(group, self.num_packets)
+
     def capture_group(self, st: GroupState) -> None:
         """1 グループのキャプチャ。Abort を投げたら run 全体を中止する。"""
         g = st.group
@@ -154,7 +158,7 @@ class CaptureRunner:
         uncertain = False
         post_wall = time.time()
         try:
-            r = self.api.capture_start(self.site_id, capture_body(g, self.num_packets))
+            r = self.api.capture_start(self.site_id, self.body_for(g))
             if r.code == 200 and isinstance(r.body, dict) and r.body.get("id"):
                 started = True
                 st.capture_id = str(r.body.get("id") or "") or None
@@ -267,23 +271,7 @@ class CaptureRunner:
         g = st.group
         store.update_group(self.run_id, g.index, status="fetching")
         try:
-            url = None
-            entry: dict[str, Any] = {}
-            seen: Optional[dict[str, Any]] = None
-            waited = 0.0
-            while waited <= self.url_wait_seconds:
-                r = self.api.list_pcaps(self.site_id)
-                if r.code == 200 and isinstance(r.body, dict):
-                    for e in r.body.get("results") or []:
-                        if e.get("id") == st.capture_id:
-                            seen = e
-                            if e.get("pcap_url"):
-                                url, entry = e["pcap_url"], e
-                            break
-                if url:
-                    break
-                self.sleep(self.url_poll_seconds)
-                waited += self.url_poll_seconds
+            url, entry, seen = self.wait_listed(st.capture_id)
             if not url:
                 if self.empty_is_zero and seen is not None and _is_zero(seen.get("num_packets")):
                     self._record_zero(st, seen)
@@ -316,6 +304,28 @@ class CaptureRunner:
             store.update_group(self.run_id, g.index, status="not_measured", error=st.error)
         finally:
             self._mark_done()
+
+    def wait_listed(self, capture_id: Optional[str]
+                    ) -> tuple[Optional[str], dict[str, Any], Optional[dict[str, Any]]]:
+        """一覧に pcap_url が出るまで待つ。(url, url の出た項目, 最後に見えた項目) を返す。"""
+        url = None
+        entry: dict[str, Any] = {}
+        seen: Optional[dict[str, Any]] = None
+        waited = 0.0
+        while waited <= self.url_wait_seconds:
+            r = self.api.list_pcaps(self.site_id)
+            if r.code == 200 and isinstance(r.body, dict):
+                for e in r.body.get("results") or []:
+                    if e.get("id") == capture_id:
+                        seen = e
+                        if e.get("pcap_url"):
+                            url, entry = e["pcap_url"], e
+                        break
+            if url:
+                break
+            self.sleep(self.url_poll_seconds)
+            waited += self.url_poll_seconds
+        return url, entry, seen
 
     def _record_zero(self, st: GroupState, entry: dict[str, Any]) -> None:
         """一覧に num_packets=0 で載り、ファイルが出ないキャプチャを 0 件として記録する（empty_is_zero のとき）。"""

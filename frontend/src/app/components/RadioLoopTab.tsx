@@ -4,7 +4,8 @@
  * Radio Stuck Check の「再起動ループ検証」タブ（47番。バックエンドは /api/pcap/loops）。
  *
  * サイトの AP を同時に再起動 → 全台の 5GHz が戻るのを待つ → 短いキャプチャで AP ごとの件数を数える、を
- * 上限（時間・周回数）まで繰り返す。0 件の AP が出たら（単独 30 秒の取り直しでも 0 件なら）止まる。
+ * 上限（時間・周回数）まで繰り返す。0 件の AP は単独 30 秒で取り直し、それでも 0 件なら他の AP のスキャン無線で
+ * ビーコンを確かめる（48番）。聞こえれば「静か」、確かめられなければ「確認不可」で続け、聞こえなければ止まる。
  *
  * - 実行はサーバ側のスレッド。ブラウザを閉じても続き、画面は開き直すと実行中のループを表示する
  * - 書き込み（開始・強制停止・削除）は管理パスワード（X-Settings-Key）付き（lib/api.ts の pcapWrite）
@@ -27,6 +28,7 @@ import {
   fetchLoop,
   fetchLoops,
   getPcapFileUrl,
+  LoopApCount,
   LoopCycle,
   LoopDetail,
   LoopSummary,
@@ -35,8 +37,11 @@ import {
 } from "@/lib/api";
 import { authErrorKey } from "@/lib/pcap";
 import {
+  apVerdict,
+  beaconReasonKey,
   bootReasonKey,
   cycleStatusKey,
+  cycleVerdictCounts,
   formatDuration,
   isLoopActive,
   LOOP_HOURS_DEFAULT,
@@ -49,6 +54,8 @@ import {
   statusKey,
   stopKey,
   validateLoopForm,
+  verdictColor,
+  verdictKey,
 } from "@/lib/radioLoop";
 import { getSettingsKey, SETTINGS_KEY_EVENT } from "@/lib/settingsKey";
 import { toLocalString } from "@/lib/time";
@@ -304,46 +311,84 @@ function ConfirmDialog({
 // AP ごとの件数（1 周分）
 // ---------------------------------------------------------------------------
 
-function CountsTable({ cycle, detectedMacs }: { cycle: LoopCycle; detectedMacs: Set<string> }) {
+/** ビーコン確認の詳細（件数・聞き手の台数・確認不可の理由） */
+function BeaconDetail({ c }: { c: LoopApCount }) {
+  const { t } = useI18n();
+  const b = c.beacon;
+  if (!b) return null;
+  const k = b.listeners.length;
+  if (b.result === "heard") {
+    return <>{t("rc.beacon.heard", { n: b.target_beacons ?? 0, k })}</>;
+  }
+  if (b.result === "not_heard") {
+    return (
+      <>
+        {t("rc.beacon.notHeard", { k, o: b.other_beacons ?? 0 })}
+        {b.control && <span className="ml-1">/ {t("rc.beacon.control", { ch: b.control.channel })}</span>}
+      </>
+    );
+  }
+  return <>{t(beaconReasonKey(b.reason))}</>;
+}
+
+function CountsTable({ cycle, detectedMacs }: { cycle: LoopCycle; detectedMacs?: Set<string> }) {
   const { t } = useI18n();
   if (cycle.counts.length === 0) {
     return <p className="text-xs" style={{ color: "var(--text-muted)" }}>{t("rc.counts.none")}</p>;
   }
   return (
-    <table className="text-xs">
-      <thead>
-        <tr style={{ color: "var(--text-muted)" }}>
-          <th className="text-left px-2 py-1">{t("rc.counts.ap")}</th>
-          <th className="text-right px-2 py-1">{t("rc.counts.channel")}</th>
-          <th className="text-right px-2 py-1">{t("rc.counts.count")}</th>
-          <th className="text-right px-2 py-1">{t("rc.counts.recapture")}</th>
-        </tr>
-      </thead>
-      <tbody>
-        {cycle.counts.map((c) => {
-          const dead = detectedMacs.has(c.ap_mac);
-          return (
-            <tr
-              key={c.ap_mac}
-              className="border-t"
-              style={{
-                borderColor: "var(--chart-grid)",
-                color: dead ? "var(--red)" : "var(--text-primary)",
-                backgroundColor: dead ? "rgba(255,80,80,0.08)" : undefined,
-              }}
-            >
-              <td className="px-2 py-1">
-                {c.ap_name || c.ap_mac}
-                {dead && <span className="ml-2 font-semibold">{t("rc.counts.dead")}</span>}
-              </td>
-              <td className="px-2 py-1 text-right font-mono">{c.channel ?? "-"}</td>
-              <td className="px-2 py-1 text-right font-mono">{c.count ?? "-"}</td>
-              <td className="px-2 py-1 text-right font-mono">{c.recaptured ? (c.recapture_count ?? "-") : ""}</td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
+    <div className="overflow-x-auto">
+      <table className="text-xs">
+        <thead>
+          <tr style={{ color: "var(--text-muted)" }}>
+            <th className="text-left px-2 py-1">{t("rc.counts.ap")}</th>
+            <th className="text-right px-2 py-1">{t("rc.counts.channel")}</th>
+            <th className="text-right px-2 py-1">{t("rc.counts.count")}</th>
+            <th className="text-right px-2 py-1">{t("rc.counts.recapture")}</th>
+            <th className="text-left px-2 py-1">{t("rc.counts.verdict")}</th>
+            <th className="text-left px-2 py-1">{t("rc.counts.beacon")}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {cycle.counts.map((c) => {
+            // 47 番の記録（ビーコン確認なし）で検出した AP も赤で出す
+            const v = detectedMacs?.has(c.ap_mac) ? "detected" : apVerdict(c);
+            const dead = v === "detected";
+            const color = verdictColor(v);
+            return (
+              <tr
+                key={c.ap_mac}
+                className="border-t"
+                style={{
+                  borderColor: "var(--chart-grid)",
+                  color: dead ? "var(--red)" : "var(--text-primary)",
+                  backgroundColor: dead ? "rgba(255,80,80,0.08)"
+                    : v === "unverifiable" ? "rgba(255,200,0,0.06)" : undefined,
+                }}
+              >
+                <td className="px-2 py-1">{c.ap_name || c.ap_mac}</td>
+                <td className="px-2 py-1 text-right font-mono">{c.channel ?? "-"}</td>
+                <td className="px-2 py-1 text-right font-mono">{c.count ?? "-"}</td>
+                <td className="px-2 py-1 text-right font-mono">{c.recaptured ? (c.recapture_count ?? "-") : ""}</td>
+                <td className="px-2 py-1 whitespace-nowrap">
+                  {v === "pending" ? (
+                    <span style={{ color }}>{t(verdictKey(v))}</span>
+                  ) : (
+                    <span className="inline-block px-1.5 py-0.5 rounded border text-[11px]"
+                      style={{ borderColor: color, color, fontWeight: dead ? 600 : undefined }}>
+                      {t(verdictKey(v))}
+                    </span>
+                  )}
+                </td>
+                <td className="px-2 py-1" style={{ color: dead ? "var(--red)" : v === "unverifiable" ? "var(--yellow)" : "var(--text-secondary)" }}>
+                  <BeaconDetail c={c} />
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -448,7 +493,7 @@ function RunningView({ loop, sites, onCancelled }: { loop: LoopDetail; sites: Si
         <h3 className="text-xs font-semibold mb-1" style={{ color: "var(--text-secondary)" }}>
           {lastDone ? t("rc.run.lastCounts", { n: lastDone.cycle }) : t("rc.run.noCountsYet")}
         </h3>
-        {lastDone && <CountsTable cycle={lastDone} detectedMacs={new Set()} />}
+        {lastDone && <CountsTable cycle={lastDone} />}
       </div>
     </section>
   );
@@ -499,6 +544,7 @@ function DetectedList({ loop }: { loop: LoopDetail }) {
             <span className="font-semibold">{a.ap_name || a.ap_mac}</span>
             <span className="ml-2 text-xs">
               {t("rc.detected.detail", { ch: a.channel ?? "-", n: a.cycle })}
+              {typeof a.listeners === "number" && a.listeners > 0 ? ` / ${t("rc.detected.listeners", { k: a.listeners })}` : ""}
               {a.at ? ` / ${toLocalString(a.at, timezone)}` : ""}
             </span>
           </li>
@@ -511,7 +557,15 @@ function DetectedList({ loop }: { loop: LoopDetail }) {
 function CycleDetails({ loop }: { loop: LoopDetail }) {
   const { t } = useI18n();
   const { timezone } = useTimezone();
-  const detectedMacs = useMemo(() => new Set(loop.detected.map((a) => a.ap_mac)), [loop.detected]);
+  /** 周回ごとの検出した AP（47 番の記録はビーコン確認が無いので、ループの detected から赤にする） */
+  const detectedByCycle = useMemo(() => {
+    const m = new Map<number, Set<string>>();
+    loop.detected.forEach((a) => {
+      if (!m.has(a.cycle)) m.set(a.cycle, new Set());
+      m.get(a.cycle)?.add(a.ap_mac);
+    });
+    return m;
+  }, [loop.detected]);
   if (loop.cycles.length === 0) {
     return <p className="text-xs" style={{ color: "var(--text-muted)" }}>{t("rc.cycles.empty")}</p>;
   }
@@ -521,6 +575,7 @@ function CycleDetails({ loop }: { loop: LoopDetail }) {
         const total = cycleSeconds(c);
         const boot = bootSeconds(c);
         const stoppedHere = c.files.length > 0 || c.status === "detected" || c.status === "failed";
+        const vc = cycleVerdictCounts(c.counts);
         return (
           <details key={c.cycle} className="border rounded px-3 py-2" style={{ borderColor: "var(--chart-grid)" }}
             open={stoppedHere}>
@@ -531,9 +586,13 @@ function CycleDetails({ loop }: { loop: LoopDetail }) {
               <span>{t("rc.cycles.boot")}: {boot === null ? "-" : formatDuration(boot)}</span>
               <span>{t("rc.cycles.total")}: {total === null ? "-" : formatDuration(total)}</span>
               {c.resent.length > 0 && <span style={{ color: "var(--yellow)" }}>{t("rc.cycles.resent", { n: c.resent.length })}</span>}
+              {vc.quiet > 0 && <span style={{ color: "var(--cyan)" }}>{t("rc.cycles.quiet", { n: vc.quiet })}</span>}
+              {vc.unverifiable > 0 && (
+                <span style={{ color: "var(--yellow)" }}>{t("rc.cycles.unverifiable", { n: vc.unverifiable })}</span>
+              )}
             </summary>
             <div className="mt-2 space-y-2">
-              <CountsTable cycle={c} detectedMacs={detectedMacs} />
+              <CountsTable cycle={c} detectedMacs={detectedByCycle.get(c.cycle)} />
               {c.files.length > 0 && (
                 <div className="flex flex-wrap gap-3 text-xs">
                   {c.files.map((f) => (
@@ -544,7 +603,9 @@ function CycleDetails({ loop }: { loop: LoopDetail }) {
                       className="underline"
                       style={{ color: "var(--cyan)" }}
                     >
-                      {t("rc.cycles.file", { i: f.group + 1, n: f.ap_macs.length })}
+                      {f.kind === "beacon"
+                        ? t("rc.cycles.beaconFile", { n: f.ap_macs.length })
+                        : t("rc.cycles.file", { i: f.group + 1, n: f.ap_macs.length })}
                     </DownloadLink>
                   ))}
                 </div>
@@ -580,6 +641,28 @@ function FinishedView({ loop, sites }: { loop: LoopDetail; sites: SiteInfo[] }) 
       <DetectedList loop={loop} />
       <CycleDetails loop={loop} />
     </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 判定の流れ（折りたたみ）
+// ---------------------------------------------------------------------------
+
+function LoopExplain() {
+  const { t } = useI18n();
+  return (
+    <details className="text-xs border rounded-lg" style={cardStyle}>
+      <summary className="px-4 py-2 cursor-pointer" style={{ color: "var(--cyan)" }}>{t("rc.explain.summary")}</summary>
+      <div className="px-4 pb-3 space-y-1.5" style={{ color: "var(--text-secondary)" }}>
+        <p>{t("rc.explain.capture")}</p>
+        <p>{t("rc.explain.recapture")}</p>
+        <p>{t("rc.explain.beacon")}</p>
+        <p style={{ color: verdictColor("quiet") }}>{t("rc.explain.quiet")}</p>
+        <p style={{ color: verdictColor("detected") }}>{t("rc.explain.detected")}</p>
+        <p style={{ color: verdictColor("unverifiable") }}>{t("rc.explain.unverifiable")}</p>
+        <p style={{ color: "var(--text-muted)" }}>{t("rc.explain.limit")}</p>
+      </div>
+    </details>
   );
 }
 
@@ -721,6 +804,7 @@ export default function RadioLoopTab({
         busySiteIds={busySiteIds}
         onStarted={(id) => { setSelectedId(id); void mutateList(); }}
       />
+      <LoopExplain />
       {loop && isLoopActive(loop.status) && (
         <RunningView loop={loop} sites={sites} onCancelled={() => { void mutateLoop(); }} />
       )}

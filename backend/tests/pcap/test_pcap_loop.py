@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from typing import Optional
 
 import pytest
 
@@ -47,6 +48,15 @@ class LoopFake(FakeApi):
         self.restarts: list[str] = []
         self.natural_end = False
         self.never_up_after_restart: set[str] = set()  # 再起動を受けたあと戻らない AP
+        # ビーコン確認（scan）の再現
+        self.models_resp = Resp(200, [{"model": "APX", "has_scanning_radio": True},
+                                      {"model": "NOSCAN", "has_scanning_radio": False}])
+        self.models: dict[str, str] = {}  # AP ごとの機種（既定 APX）
+        self.beacon_dead: set[str] = set()  # スキャン無線にもビーコンが聞こえない AP
+        self.scan_other_beacons = True  # 聞き手が他のビーコン（他社 AP）を拾う
+        self.scan_channel_override: Optional[int] = None  # pcap_aps のチャネルを指定と違う値にする
+        self.scan_bodies: list[dict] = []
+        self.scan_cids: dict[str, dict] = {}
 
     def _frames(self, aps):
         out = []
@@ -61,7 +71,8 @@ class LoopFake(FakeApi):
         t = self.clock.t
         rmac, ch, _f = RADIO[m]
         down = t < self.down_until[m] or m in self.never_up
-        return {"id": f"00000000-0000-0000-1000-{m}", "mac": m, "name": f"AP-{m[-1]}", "model": "APX",
+        return {"id": f"00000000-0000-0000-1000-{m}", "mac": m, "name": f"AP-{m[-1]}",
+                "model": self.models.get(m, "APX"),
                 "status": "disconnected" if down else "connected",
                 "uptime": max(0, int(t - self.boot_at[m])) if not down else None,
                 "radio_stat": {"band_5": {"channel": ch if (not down and t >= self.channel_at[m]) else 0,
@@ -93,6 +104,52 @@ class LoopFake(FakeApi):
         self.boot_at[m] = t + self.boot_seconds
         self.channel_at[m] = t + self.boot_seconds + self.channel_delay
         return Resp(200, {})
+
+    def device_models(self):
+        self.calls.append(("MODELS",))
+        return self.models_resp
+
+    def capture_start(self, site_id, body):
+        r = super().capture_start(site_id, body)
+        if body.get("type") == "scan":
+            self.scan_bodies.append(body)
+            if r.code == 200:
+                cid = r.body["id"]
+                pa = {m: {"band": "5", "bandwidth": v.get("width"),
+                          "channel": self.scan_channel_override or int(v["channel"]),
+                          "tcpdump_expression": v.get("tcpdump_expression")}
+                      for m, v in body["aps"].items()}
+                r.body["pcap_aps"] = pa
+                r.body["channel"] = "7"  # Mist はトップレベルを "7" で返すことがある（41番）
+                self.listed[cid]["pcap_aps"] = pa
+                self.scan_cids[cid] = body
+                frames = self._scan_frames(body)
+                if not frames:
+                    # 0 件のキャプチャはファイルが出ず、一覧に num_packets=0 で載る
+                    self.listed[cid].pop("pcap_url", None)
+                    self.listed[cid]["num_packets"] = 0
+        return r
+
+    def _scan_frames(self, body):
+        ch = int(body["channel"])
+        target = next(m for m, (_r, c, _f) in RADIO.items() if c == ch)
+        rmac, _c, freq = RADIO[target]
+        out = []
+        if target not in self.beacon_dead:
+            out += [S.frame(freq, *S.BEACON, S.BCAST, rmac[:11] + "2") for _ in range(3)]
+        if self.scan_other_beacons:
+            out.append(S.frame(freq, *S.BEACON, S.BCAST, OTHER))
+        return out
+
+    def download(self, url, dest):
+        cid = url.split("c=")[-1]
+        if cid in self.scan_cids:
+            self.calls.append(("DOWNLOAD",))
+            data = S.pcapng(self._scan_frames(self.scan_cids[cid]))
+            with open(dest, "wb") as f:
+                f.write(data)
+            return len(data)
+        return super().download(url, dest)
 
     def capture_status(self, site_id):
         if self.natural_end and self.running and not self.status_script:
@@ -196,6 +253,7 @@ def test_capture_waits_settle_after_all_up(pcap_db, tmp_path):
 def test_detected_after_recapture_stops_and_keeps_files(pcap_db, tmp_path):
     clock = Clock()
     api = LoopFake(clock, silent={B}, silent_alone={B})
+    api.beacon_dead = {B}
     r, lid = make_runner(pcap_db, tmp_path, api, clock, max_cycles=5)
     r.run()
     row = loop_row(pcap_db, lid)
@@ -207,9 +265,13 @@ def test_detected_after_recapture_stops_and_keeps_files(pcap_db, tmp_path):
     assert cs[0]["counts"][B]["recaptured"] is True and cs[0]["counts"][B]["recapture_count"] == 0
     assert cs[0]["counts"][A]["recaptured"] is False
     assert run_dir_exists(tmp_path, cs[0]["run"]) and run_dir_exists(tmp_path, cs[0]["recaps"][0]["run_id"])
-    # 再キャプチャは B だけ
+    # 再キャプチャは B だけ。そのあと A のスキャン無線でビーコン確認
     posts = [c for c in api.calls if c[0] == "POST"]
-    assert posts[-1][1] == (B,)
+    assert posts[-2][1] == (B,) and posts[-1][1] == (A,)
+    bc = cs[0]["counts"][B]["beacon"]
+    assert bc["result"] == "not_heard" and bc["target_beacons"] == 0 and bc["other_beacons"] == 1
+    assert run_dir_exists(tmp_path, bc["run_id"])
+    assert row["detected"][0]["listeners"] == 1
     assert api.running is None
 
 
@@ -457,10 +519,263 @@ def test_api_estimate_is_within_limit():
     assert big["per_hour"] < 5000
 
 
+def test_estimate_includes_beacon_checks():
+    """ビーコン確認は、取り直しても 0 件だった AP 1 台につき 1 回（既定は取り直した AP の数）。"""
+    no_bc = L.estimate_api_calls_per_hour(n_aps=4, n_groups=1, cycle_seconds=480, zero_aps_per_cycle=1,
+                                          beacon_checks_per_cycle=0)
+    with_bc = L.estimate_api_calls_per_hour(n_aps=4, n_groups=1, cycle_seconds=480, zero_aps_per_cycle=1)
+    assert with_bc["per_cycle"] - no_bc["per_cycle"] == L.PER_BEACON_CHECK_CALLS
+    big = L.estimate_api_calls_per_hour(n_aps=250, n_groups=20, cycle_seconds=1200, zero_aps_per_cycle=2)
+    assert big["per_hour"] < 5000
+
+
+# ---------------------------------------------------------------------------
+# ビーコン確認（48番）
+
+
+def test_beacon_heard_marks_quiet_and_continues(pcap_db, tmp_path):
+    """取り直しても 0 件だが、A のスキャン無線に B のビーコンが聞こえる → 静か。止めずに次の周回へ。"""
+    clock = Clock()
+    api = LoopFake(clock, silent={B}, silent_alone={B})
+    r, lid = make_runner(pcap_db, tmp_path, api, clock, max_cycles=2)
+    r.run()
+    row = loop_row(pcap_db, lid)
+    assert row["status"] == "completed" and row["stop_code"] == "max_cycles" and row["cycles_done"] == 2
+    assert row["detected"] == []
+    cs = cycles(pcap_db, lid)
+    assert [c["status"] for c in cs] == ["passed", "passed"]
+    for c in cs:
+        bc = c["counts"][B]["beacon"]
+        assert bc["result"] == "heard" and bc["reason"] is None and bc["target_beacons"] == 3
+        assert bc["listeners"] == [{"ap_mac": A, "ap_name": "AP-1"}] and bc["control"] is None
+        assert bc["channel"] == 100 and bc["bandwidth"] == 20
+        assert not run_dir_exists(tmp_path, bc["run_id"])  # 合格した周回のファイルは消す
+        assert "beacon" not in c["counts"][A]
+    # 機種の一覧はループで 1 回だけ取る
+    assert api.count("MODELS") == 1
+    assert api.running is None
+
+
+def test_beacon_scan_request_sets_channel_band_and_filter_per_ap(pcap_db, tmp_path):
+    clock = Clock()
+    api = LoopFake(clock, silent={B}, silent_alone={B})
+    r, lid = make_runner(pcap_db, tmp_path, api, clock, max_cycles=1)
+    r.run()
+    assert len(api.scan_bodies) == 1
+    body = api.scan_bodies[0]
+    assert body["type"] == "scan" and body["band"] == "5" and body["duration"] == 60
+    assert body["channel"] == 100 and body["bandwidth"] == 20 and body["format"] == "pcap"
+    assert body["num_packets"] == 200
+    # 対象（B）は聞き手に入れない。チャネル・帯域・フィルタは AP ごとに明示する
+    assert body["aps"] == {A: {"band": "5", "channel": "100", "width": "20",
+                               "tcpdump_expression": "type mgt subtype beacon"}}
+    # 自分のキャプチャを止めて停止を確かめた（DELETE → GET が空）
+    assert api.running is None
+    from models import PcapRun
+    db = pcap_db()
+    try:
+        assert all(x.active_capture_id is None for x in db.query(PcapRun).all())
+        bc_runs = [x for x in db.query(PcapRun).all() if store.loads(x.criteria_json, {}).get("kind") == "beacon_check"]
+        assert len(bc_runs) == 1 and bc_runs[0].loop_id == lid and bc_runs[0].status == "completed"
+    finally:
+        db.close()
+
+
+def test_beacon_no_listener_is_unverifiable_and_continues(pcap_db, tmp_path):
+    """スキャン無線の無い機種しか残らない → 確認不可。止めない。"""
+    clock = Clock()
+    api = LoopFake(clock, silent={B}, silent_alone={B})
+    api.beacon_dead = {B}
+    api.models = {A: "NOSCAN"}
+    r, lid = make_runner(pcap_db, tmp_path, api, clock, max_cycles=1)
+    r.run()
+    row = loop_row(pcap_db, lid)
+    assert row["status"] == "completed" and row["detected"] == []
+    bc = cycles(pcap_db, lid)[0]["counts"][B]["beacon"]
+    assert bc["result"] == "unverifiable" and bc["reason"] == "no_listeners" and bc["run_id"] is None
+    assert api.scan_bodies == []
+
+
+def test_beacon_models_unavailable_is_unverifiable_and_retried(pcap_db, tmp_path):
+    clock = Clock()
+    api = LoopFake(clock, silent={B}, silent_alone={B})
+    api.beacon_dead = {B}
+    api.models_resp = Resp(500, None)
+    r, lid = make_runner(pcap_db, tmp_path, api, clock, max_cycles=2)
+    r.run()
+    row = loop_row(pcap_db, lid)
+    assert row["status"] == "completed"
+    for c in cycles(pcap_db, lid):
+        assert c["counts"][B]["beacon"]["reason"] == "models_unavailable"
+    assert api.count("MODELS") == 2  # 取れなければ次の周回で取り直す
+
+
+def test_beacon_channel_not_applied_is_unverifiable(pcap_db, tmp_path):
+    """pcap_aps のチャネルが指定と違う（"7" 問題の再発）→ 聞こえなくても検出にしない。"""
+    clock = Clock()
+    api = LoopFake(clock, silent={B}, silent_alone={B})
+    api.beacon_dead = {B}
+    api.scan_channel_override = 7
+    r, lid = make_runner(pcap_db, tmp_path, api, clock, max_cycles=1)
+    r.run()
+    row = loop_row(pcap_db, lid)
+    assert row["status"] == "completed" and row["detected"] == []
+    bc = cycles(pcap_db, lid)[0]["counts"][B]["beacon"]
+    assert bc["result"] == "unverifiable" and bc["reason"] == "channel_not_applied"
+
+
+def test_beacon_heard_wins_even_if_channel_differs(pcap_db, tmp_path):
+    clock = Clock()
+    api = LoopFake(clock, silent={B}, silent_alone={B})
+    api.scan_channel_override = 7
+    r, lid = make_runner(pcap_db, tmp_path, api, clock, max_cycles=1)
+    r.run()
+    assert cycles(pcap_db, lid)[0]["counts"][B]["beacon"]["result"] == "heard"
+
+
+def test_beacon_nothing_received_is_unverifiable(pcap_db, tmp_path):
+    """聞き手が何も受信しない（対象も他も 0 件。ファイルが出ない）→ 聞き手の故障と区別できないので確認不可。"""
+    clock = Clock()
+    api = LoopFake(clock, silent={B}, silent_alone={B})
+    api.beacon_dead = {B}
+    api.scan_other_beacons = False
+    r, lid = make_runner(pcap_db, tmp_path, api, clock, max_cycles=1)
+    r.run()
+    row = loop_row(pcap_db, lid)
+    assert row["status"] == "completed" and row["detected"] == []
+    c = cycles(pcap_db, lid)[0]
+    bc = c["counts"][B]["beacon"]
+    assert bc["result"] == "unverifiable" and bc["reason"] == "nothing_received"
+    assert bc["target_beacons"] == 0 and bc["other_beacons"] == 0
+    # 確認不可のあった周回は、合格でも pcapng を残す
+    assert c["status"] == "passed" and c["files_kept"] == 1 and run_dir_exists(tmp_path, c["run"])
+
+
+def test_detection_kept_when_later_beacon_check_stops(pcap_db, tmp_path):
+    """A を検出したあと、B のビーコン確認が他の人のキャプチャで止まっても、A の検出を捨てない。"""
+    clock = Clock()
+    api = LoopFake(clock, silent={A, B}, silent_alone={A, B})
+    api.beacon_dead = {A}
+    orig = api.capture_start
+    other = {"id": "99999999-0000-4000-8000-000000000009", "aps": [OTHER], "timestamp": 1.0}
+
+    def capture_start(site_id, body):
+        if body.get("type") == "scan" and len(api.scan_bodies) == 1:
+            api.running = dict(other)  # 2 回目のビーコン確認（B）の直前に他の人が起動した
+        return orig(site_id, body)
+    api.capture_start = capture_start
+    r, lid = make_runner(pcap_db, tmp_path, api, clock, max_cycles=2)
+    r.run()
+    row = loop_row(pcap_db, lid)
+    assert row["status"] == "detected" and row["stop_code"] == "detected"
+    assert [d["ap_mac"] for d in row["detected"]] == [A]
+    assert row["detail"]["interrupted_by"] == "capture_busy"
+    assert api.running == other
+    assert cycles(pcap_db, lid)[0]["status"] == "detected"
+
+
+def test_beacon_run_marked_failed_on_unexpected_error(pcap_db, tmp_path):
+    clock = Clock()
+    api = LoopFake(clock, silent={B}, silent_alone={B})
+    orig = api.list_pcaps
+
+    def list_pcaps(site_id):
+        if api.scan_cids:
+            raise ValueError("boom")
+        return orig(site_id)
+    api.list_pcaps = list_pcaps
+    r, lid = make_runner(pcap_db, tmp_path, api, clock, max_cycles=1)
+    r.run()
+    assert loop_row(pcap_db, lid)["stop_code"] == "unexpected"
+    from models import PcapRun
+    db = pcap_db()
+    try:
+        bc = [x for x in db.query(PcapRun).all() if store.loads(x.criteria_json, {}).get("kind") == "beacon_check"]
+        assert len(bc) == 1 and bc[0].status == "failed"
+    finally:
+        db.close()
+    assert api.running is None
+
+
+def test_beacon_listener_rejected_is_unverifiable(pcap_db, tmp_path):
+    """聞き手が Mist に受け付けられない（invalid_aps）→ 確認不可。"""
+    clock = Clock()
+    api = LoopFake(clock, silent={B}, silent_alone={B})
+    api.beacon_dead = {B}
+    orig = api.capture_start
+
+    def capture_start(site_id, body):
+        if body.get("type") == "scan":
+            api.invalid = {"offline": 1}
+            api.drop_from_listing = {A}
+        return orig(site_id, body)
+    api.capture_start = capture_start
+    r, lid = make_runner(pcap_db, tmp_path, api, clock, max_cycles=1)
+    r.run()
+    bc = cycles(pcap_db, lid)[0]["counts"][B]["beacon"]
+    assert bc["result"] == "unverifiable" and bc["reason"] == "listeners_rejected"
+    assert loop_row(pcap_db, lid)["status"] == "completed"
+
+
+def test_beacon_download_failure_is_unverifiable(pcap_db, tmp_path):
+    clock = Clock()
+    api = LoopFake(clock, silent={B}, silent_alone={B})
+    api.beacon_dead = {B}
+    orig = api.download
+
+    def download(url, dest):
+        if url.split("c=")[-1] in api.scan_cids:
+            raise RuntimeError("download failed: HTTP 500")
+        return orig(url, dest)
+    api.download = download
+    r, lid = make_runner(pcap_db, tmp_path, api, clock, max_cycles=1)
+    r.run()
+    bc = cycles(pcap_db, lid)[0]["counts"][B]["beacon"]
+    assert bc["result"] == "unverifiable" and bc["reason"] == "capture_failed"
+    assert loop_row(pcap_db, lid)["status"] == "completed"
+
+
+def test_beacon_check_busy_stops_without_stopping_others(pcap_db, tmp_path):
+    """ビーコン確認の起動時に他の人のキャプチャが動いていたら、止めずにループを止める。"""
+    clock = Clock()
+    api = LoopFake(clock, silent={B}, silent_alone={B})
+    orig = api.capture_start
+    other = {"id": "99999999-0000-4000-8000-000000000009", "aps": [OTHER], "timestamp": 1.0}
+
+    def capture_start(site_id, body):
+        if body.get("type") == "scan":
+            api.running = dict(other)  # POST の直前に他の人が起動した
+        return orig(site_id, body)
+    api.capture_start = capture_start
+    r, lid = make_runner(pcap_db, tmp_path, api, clock, max_cycles=1)
+    r.run()
+    row = loop_row(pcap_db, lid)
+    assert row["status"] == "failed" and row["stop_code"] == "capture_busy"
+    assert row["detail"]["step"] == "beacon_check"
+    assert api.running == other  # 他の人のキャプチャは止めていない
+
+
+def test_cancel_during_beacon_check_stops_own_capture(pcap_db, tmp_path):
+    clock = Clock()
+    api = LoopFake(clock, silent={B}, silent_alone={B})
+
+    def on_wait(runner, sec):
+        if runner.phase == L.PHASE_BEACON_CHECK and api.running:
+            runner.cancel()
+    r, lid = make_runner(pcap_db, tmp_path, api, clock, max_cycles=3, on_wait=on_wait)
+    r.run()
+    row = loop_row(pcap_db, lid)
+    assert row["status"] == "cancelled" and row["detail"]["phase"] == L.PHASE_BEACON_CHECK
+    assert row["detail"]["own_capture_running"] is False
+    assert api.running is None
+    assert cycles(pcap_db, lid)[0]["status"] == "cancelled"
+
+
 def test_listing_with_zero_packets_and_no_url_counts_as_zero(pcap_db, tmp_path):
     """1 台だけの再キャプチャで 5GHz が止まっていると、一覧に num_packets=0 で載り URL が出ないことがある。"""
     clock = Clock()
     api = LoopFake(clock, silent={B}, silent_alone={B})
+    api.beacon_dead = {B}
     orig = api.list_pcaps
 
     def list_pcaps(site_id):
@@ -691,11 +1006,17 @@ def test_api_detected_loop_keeps_files_for_download(client):
     c, fake, gate, m = client
     gate.set()
     fake.silent, fake.silent_alone = {B}, {B}
+    fake.beacon_dead = {B}
     lid = c.post("/api/pcap/loops", json={"site_id": SITE, "confirm": True}).json()["loop_id"]
     done = _wait_loop(c, lid)
     assert done["status"] == "detected" and done["detected"][0]["ap_mac"] == B
     files = done["cycles"][0]["files"]
-    assert len(files) == 2  # グループのキャプチャと、B の再キャプチャ
+    assert len(files) == 3  # グループのキャプチャと、B の再キャプチャと、B のビーコン確認
+    assert [f["kind"] for f in files] == ["capture", "capture", "beacon"]
+    assert files[2]["ap_macs"] == [A]
+    counts = {x["ap_mac"]: x for x in done["cycles"][0]["counts"]}
+    assert counts[B]["beacon"]["result"] == "not_heard"
+    assert counts[B]["beacon"]["listeners"] == [{"ap_mac": A, "ap_name": "AP-1"}]
     f = files[0]
     assert c.get(f"/api/pcap/runs/{f['run_id']}/files/{f['capture_id']}").status_code == 200
     # 周回のキャプチャは単独では削除できない（ループごと削除する）

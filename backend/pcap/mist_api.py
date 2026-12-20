@@ -141,6 +141,10 @@ class MistCaptureApi:
         """起動待ちの AP 統計（キャプチャ用トークンで取る）。"""
         return self._call("GET", f"/sites/{site_id}/stats/devices?type=ap", self._cap)
 
+    def device_models(self) -> Resp:
+        """機種の一覧（GET /const/device_models）。スキャン無線の有無（has_scanning_radio）を見る。"""
+        return self._call("GET", "/const/device_models", self._cap)
+
     # -- 読み取り（読み取り専用トークン） -------------------------------------
     def list_pcaps(self, site_id: str) -> Resp:
         return self._call("GET", f"/sites/{site_id}/pcaps", self._read)

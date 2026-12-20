@@ -11,8 +11,13 @@
    - 15 分で揃わなければ停止（起動しない AP）
 4. 120 秒待つ（DFS の待ち時間の見込み）
 5. キャプチャ（既存のグループ分け、num_packets=10、最大 10 秒。全 AP が 10 件で自然終了したら次へ）
-6. 0 件の AP は、その AP だけで 30 秒（num_packets=10）再キャプチャ。それでも 0 件なら停止（検出）
-7. 全台に記録があれば、pcapng を消して次の周回へ
+6. 0 件の AP は、その AP だけで 30 秒（num_packets=10）再キャプチャ
+7. それでも 0 件なら、ビーコン確認（pcap/beacon.py。他の AP のスキャン無線を対象のチャネルに合わせ、
+   対象のビーコンが聞こえるかを見る）
+   - 聞こえた → 「静か（電波は出ている）」として記録し、続ける
+   - 聞き手がいて、他のビーコンは入ったのに対象は聞こえない → 停止（検出）
+   - 聞き手がいない・確認できない → 「確認不可」として記録し、続ける（止めない）
+8. 検出が無ければ、pcapng を消して次の周回へ
 
 停止: 検出、起動しない AP、restart の失敗（403 など）、キャプチャの失敗、上限時間・最大周回数、
 強制停止、アプリの再起動（起動時に interrupted にする。自動で再開しない）。
@@ -26,7 +31,7 @@ import uuid
 from datetime import timedelta
 from typing import Any, Callable, Optional
 
-from . import store
+from . import beacon, store
 from .grouping import Group, make_groups
 from .mist_api import DEVICE_ID_RE, MistCaptureApi, is_running
 from .radios import ROLE_TARGET, Radio, norm_mac, radios_from_ap_stats
@@ -58,6 +63,7 @@ PHASE_BOOTING = "booting"
 PHASE_SETTLING = "settling"
 PHASE_CAPTURING = "capturing"
 PHASE_RECAPTURING = "recapturing"
+PHASE_BEACON_CHECK = "beacon_check"
 #: この段階で強制停止したら「再起動は進行中のまま停止した」と表示する
 PHASES_REBOOT_IN_PROGRESS = frozenset({PHASE_RESTARTING, PHASE_BOOTING})
 
@@ -215,6 +221,8 @@ class LoopRunner:
         self._child: Optional[CaptureRunner] = None
         self.phase: Optional[str] = None
         self.cycles_done = 0
+        #: スキャン無線のある機種（GET /const/device_models。取れるまで周回ごとに取り直す）
+        self._scan_models: Optional[set[str]] = None
 
     # ------------------------------------------------------------------
     def wait(self, seconds: float) -> bool:
@@ -385,6 +393,45 @@ class LoopRunner:
     def _child_wait(self, seconds: float) -> bool:
         return self.wait(seconds)
 
+    def _set_child(self, child: Optional[CaptureRunner]) -> None:
+        with self._child_lock:
+            self._child = child
+        if child is not None and self.cancel_event.is_set():
+            child.cancel()
+
+    def _scanning_models(self) -> Optional[set[str]]:
+        if self._scan_models is None:
+            r = self.api.device_models()
+            self._scan_models = beacon.scanning_models(r.body) if r.code == 200 else None
+            if self._scan_models is None:
+                logger.warning(f"radio-check: device models unavailable (HTTP {r.code})")
+        return self._scan_models
+
+    def _beacon_check(self, m: str, on_created: Callable[[str], None]) -> dict[str, Any]:
+        """0 件が続いた AP のビーコン確認。直前の AP 統計で対象のチャネルと聞き手を決める。"""
+        try:
+            aps = self._stats()
+        except _TransientStats as e:
+            logger.warning(f"radio-check: AP stats failed before beacon check (HTTP {e.code})")
+            return beacon.result_unverifiable(beacon.R_STATS_FAILED)
+        kw: dict[str, Any] = {"sleep": self.sleep, "wait": self._child_wait, "clock": self.clock}
+        if self.url_wait_seconds is not None:
+            kw["url_wait_seconds"] = self.url_wait_seconds
+        if self.url_poll_seconds is not None:
+            kw["url_poll_seconds"] = self.url_poll_seconds
+        try:
+            res = beacon.check_target(
+                self.api, self.site_id, m, aps, self._scanning_models(), loop_id=self.loop_id,
+                credential_id=self.credential_id, token_source=self.token_source, pcap_dir=self.pcap_dir,
+                set_child=self._set_child, on_created=on_created, runner_kwargs=kw)
+        except beacon.BeaconAbort as e:
+            if e.reason == ABORT_BUSY:
+                raise Stop(STATUS_FAILED, STOP_CAPTURE_BUSY, {"step": "beacon_check"})
+            raise Stop(STATUS_FAILED, STOP_CAPTURE_FORBIDDEN, {"http": 403, "step": "beacon_check"})
+        if res.get("cancelled") or self.cancel_event.is_set():
+            raise Stop(STATUS_CANCELLED, STOP_CANCELLED, {"phase": self.phase})
+        return res
+
     # ------------------------------------------------------------------
     def cycle(self, n: int) -> None:
         from models import PcapLoopCycle
@@ -466,6 +513,7 @@ class LoopRunner:
             zero = [m for m in target_macs if counts.get(m) == 0]
             recaps: list[dict[str, Any]] = []
             detected: list[dict[str, Any]] = []
+            still_zero: list[str] = []
             if zero:
                 self._set_phase(PHASE_RECAPTURING)
             for m in zero:
@@ -484,17 +532,44 @@ class LoopRunner:
                 if rc is None:
                     raise Stop(STATUS_FAILED, STOP_CAPTURE_FAILED, {"run_id": rrid, "ap_macs": [m]})
                 if rc == 0:
+                    still_zero.append(m)
+            if still_zero:
+                self._set_phase(PHASE_BEACON_CHECK)
+            unverifiable = False
+            for m in still_zero:
+                def _bc_created(r: str) -> None:
+                    run_ids.append(r)
+                try:
+                    self._check_cancel()
+                    res = self._beacon_check(m, _bc_created)
+                except Stop as e:
+                    if detected:
+                        # 先に検出した AP がある。後の AP の確認が止まっても、検出を捨てない
+                        update_loop(self.loop_id, detected_json=store.dumps(detected))
+                        raise Stop(STATUS_DETECTED, STOP_DETECTED,
+                                   {"aps": detected, "cycle": n, "interrupted_by": e.code}) from None
+                    raise
+                result[m]["beacon"] = res
+                update_cycle(cycle_id, counts_json=store.dumps(result))
+                if res["result"] == beacon.NOT_HEARD:
                     detected.append({"ap_mac": m, "ap_name": names.get(m, ""), "channel": channels.get(m),
-                                     "cycle": n, "at": store.now_utc().isoformat() + "Z"})
+                                     "cycle": n, "at": store.now_utc().isoformat() + "Z",
+                                     "listeners": len(res.get("listeners") or []),
+                                     "other_beacons": res.get("other_beacons")})
+                    update_loop(self.loop_id, detected_json=store.dumps(detected))
+                elif res["result"] == beacon.UNVERIFIABLE:
+                    unverifiable = True
             update_cycle(cycle_id, capture_ended_at=store.now_utc())
             if detected:
                 update_loop(self.loop_id, detected_json=store.dumps(detected))
                 raise Stop(STATUS_DETECTED, STOP_DETECTED, {"aps": detected, "cycle": n})
 
-            # 合格: 件数は記録したので pcapng は消す
-            for r in run_ids:
-                store.delete_run_files(r, self.pcap_dir)
-            update_cycle(cycle_id, status="passed", finished_at=store.now_utc(), files_kept=0)
+            # 合格: 件数は記録したので pcapng は消す。確認不可の AP がある周回は、あとで確かめられるよう残す
+            if not unverifiable:
+                for r in run_ids:
+                    store.delete_run_files(r, self.pcap_dir)
+            update_cycle(cycle_id, status="passed", finished_at=store.now_utc(),
+                         files_kept=1 if unverifiable and run_ids else 0)
             self.cycles_done += 1
             update_loop(self.loop_id, cycles_done=self.cycles_done)
         except Stop as e:
@@ -601,12 +676,23 @@ def cleanup_interrupted_loops(exclude: Optional[set[str]] = None) -> int:
         db.close()
 
 
+#: ビーコン確認 1 回の API 呼び出し数: AP 統計 1 + GET 1 + POST 1 + 停止（GET/DELETE/GET）3 + 一覧 10
+#: （待ちの間は状態を見に行かない。機種の一覧はループで 1 回だけなので数えない）
+PER_BEACON_CHECK_CALLS = 1 + 1 + 1 + 3 + 10
+
+
 def estimate_api_calls_per_hour(n_aps: int, n_groups: int, cycle_seconds: float,
-                                zero_aps_per_cycle: float = 0.0) -> dict[str, float]:
-    """1 時間あたりの Mist API 呼び出し数の見込み（キャプチャ用トークン）。"""
+                                zero_aps_per_cycle: float = 0.0,
+                                beacon_checks_per_cycle: Optional[float] = None) -> dict[str, float]:
+    """1 時間あたりの Mist API 呼び出し数の見込み（キャプチャ用トークン）。
+
+    beacon_checks_per_cycle を省くと、取り直した AP がすべて 0 件のまま（全部ビーコン確認に進む）とみなす。
+    """
     boot_polls = 15  # 起動待ち 5 分（20 秒ごと）
     per_capture = (1 + 1 + CAPTURE_MAX_SECONDS / EARLY_END_POLL_SECONDS + 3 + 10 + 1)  # GET/POST/状態/停止/一覧/チャネル
     per_recapture = (1 + 1 + RECAPTURE_SECONDS / EARLY_END_POLL_SECONDS + 3 + 10 + 1)
-    per_cycle = 1 + 1 + n_aps + boot_polls + n_groups * per_capture + zero_aps_per_cycle * per_recapture + 1
+    checks = zero_aps_per_cycle if beacon_checks_per_cycle is None else beacon_checks_per_cycle
+    per_cycle = (1 + 1 + n_aps + boot_polls + n_groups * per_capture + zero_aps_per_cycle * per_recapture
+                 + checks * PER_BEACON_CHECK_CALLS + 1)
     cycles = 3600 / max(cycle_seconds, 1)
     return {"per_cycle": per_cycle, "cycles_per_hour": cycles, "per_hour": per_cycle * cycles}
