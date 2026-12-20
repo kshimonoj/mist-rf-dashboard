@@ -1,6 +1,6 @@
 """キャプチャ用の Mist API 呼び出し（同期 HTTP）。
 
-- 起動・停止・状態（POST/DELETE/GET /sites/{id}/pcaps/capture）はキャプチャ用トークン（Helpdesk）
+- 起動・停止・状態（POST/DELETE/GET /sites/{id}/pcaps/capture）はキャプチャ用トークン（未設定なら標準のトークン）
 - 一覧・AP 統計は読み取り専用トークン。ダウンロードは pcap_url の jwt だけで行い、トークンは送らない
 - 例外メッセージ・ログに URL（jwt）やトークンを出さない。失敗は種別だけを返す
 """

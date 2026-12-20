@@ -4,6 +4,8 @@
 - バケットに「収集があった」かどうかは、その AP の ap_metrics の行（オンラインで取れていた証拠）で判断する
 - 収集があったバケットで、client_metrics にその AP の band=5 の行が無ければ、5GHz の端末数は 0 とみなす
   （client_metrics は端末がいない時刻の行を作らないため）
+- ただし、サイト内のどの AP にも端末の行（帯域を問わない）が無いバケットは、端末の収集が止まっていた可能性が
+  あるので「収集なし」とする
 - 収集のあったバケットがすべて 0 → candidate。収集のあったバケットが半分未満 → unknown（候補に自動で入れない）
 
 DB に依存しない純粋関数（judge_candidates）と、DB から行を集める関数（load_candidates）に分ける。
@@ -89,9 +91,15 @@ def judge_candidates(
             collected[s.ap_mac].add(_bucket(s.timestamp, start))
 
     # バケットごとの 5GHz 端末数 = そのバケット内の各収集時刻の端末数の最大値
+    # サイト内のどの AP にも端末の行（帯域を問わない）が無いバケットは、端末の収集が止まっていた可能性が
+    # あるので「収集なし」とする（0 台とはみなさない）
+    site_buckets: set[int] = set()
     per_poll: dict[tuple[str, datetime], set[str]] = defaultdict(set)
     for c in client_samples:
-        if not (start <= c.timestamp < end) or (c.band or "") not in BAND_5_VALUES:
+        if not (start <= c.timestamp < end):
+            continue
+        site_buckets.add(_bucket(c.timestamp, start))
+        if (c.band or "") not in BAND_5_VALUES:
             continue
         per_poll[(c.ap_mac, c.timestamp)].add(c.client_mac)
     clients: dict[str, dict[int, int]] = defaultdict(dict)
@@ -101,7 +109,7 @@ def judge_candidates(
 
     items = []
     for mac in sorted(names):
-        got = collected.get(mac, set())
+        got = collected.get(mac, set()) & site_buckets
         # 収集のあったバケットの端末数（行が無ければ 0）
         counts = [clients.get(mac, {}).get(b, 0) for b in got]
         max_clients = max(counts) if counts else None
@@ -140,7 +148,7 @@ def load_candidates(db, site_id: str, start: datetime, end: datetime, known_sinc
                .all())
     cl_rows = (db.query(ClientMetrics.ap_mac, ClientMetrics.timestamp, ClientMetrics.band, ClientMetrics.mac)
                .filter(ClientMetrics.site_id == site_id, ClientMetrics.timestamp >= start,
-                       ClientMetrics.timestamp < end, ClientMetrics.band.in_(BAND_5_VALUES))
+                       ClientMetrics.timestamp < end)
                .all())
     return judge_candidates(
         start, end,

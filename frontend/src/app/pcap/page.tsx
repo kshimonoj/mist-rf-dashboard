@@ -7,7 +7,7 @@
  * - 要件2: 過去 24 時間から 1 時間単位で選んだ時間帯に 5GHz の端末が「ずっとゼロ」だった AP を候補に出し、
  *   選んだ AP だけにキャプチャを打つ
  *
- * 書き込み系（起動・キャンセル・削除・トークン登録／削除）は、サイドバーの設定キー（X-Settings-Key）を
+ * 書き込み系（起動・キャンセル・削除・トークン登録／削除）は、サイドバーの管理パスワード（X-Settings-Key）を
  * 付けて送る（lib/api.ts）。マスク ON のときも、キャプチャの対象 MAC は実際の値を送る必要があるので、
  * 候補の実 MAC は fetchPcapCandidates の realMacs から取り、画面には出さない。
  */
@@ -47,6 +47,7 @@ import {
   defaultChecked,
   hourBoundaries,
   isRunActive,
+  reasonText,
   verdictStyle,
 } from "@/lib/pcap";
 import { getSettingsKey, SETTINGS_KEY_EVENT } from "@/lib/settingsKey";
@@ -165,7 +166,7 @@ function CaptureTokenCard({ onChanged }: { onChanged: () => void }) {
       <h2 className="text-sm font-semibold mb-2" style={{ color: "var(--cyan)" }}>{t("pcap.token.title")}</h2>
       <p className="text-xs mb-2" style={{ color: "var(--text-secondary)" }}>{t("pcap.token.help")}</p>
       <p className="text-xs mb-3" style={{ color: "var(--text-primary)" }}>
-        {error ? errorText(error, t) : !data ? t("common.loading") : data.configured
+        {error ? errorText(error, t) : !data ? t("common.loading") : data.token_source === "capture"
           ? t("pcap.token.configured", { env: data.environment ?? "-" })
           : t("pcap.token.notConfigured")}
       </p>
@@ -400,10 +401,9 @@ function CandidatePicker({
 // ---------------------------------------------------------------------------
 
 function RunForm({
-  sites, tokenConfigured, activeRun, onStarted,
+  sites, activeRun, onStarted,
 }: {
   sites: SiteInfo[];
-  tokenConfigured: boolean | undefined;
   activeRun: PcapRunInfo | null;
   onStarted: (runId: string) => void;
 }) {
@@ -423,13 +423,12 @@ function RunForm({
   const site = sites.find((s) => s.id === siteId);
   const secondsOk = Number.isInteger(seconds) && seconds >= SECONDS_MIN && seconds <= SECONDS_MAX;
   const blockers: string[] = [];
-  if (tokenConfigured === false) blockers.push(t("pcap.block.noToken"));
   if (!keyPresent) blockers.push(t("pcap.block.noKey"));
   if (activeRun) blockers.push(t("pcap.block.running"));
   if (!siteId) blockers.push(t("pcap.block.noSite"));
   if (!secondsOk) blockers.push(t("pcap.block.seconds", { min: SECONDS_MIN, max: SECONDS_MAX }));
   if (mode === "zero" && selected.length === 0) blockers.push(t("pcap.block.noAps"));
-  // 設定キーの欠如はサーバが理由を返すので、押せるようにしておく（押すと拒否の理由が出る）
+  // 管理パスワードの欠如はサーバが理由を返すので、押せるようにしておく（押すと拒否の理由が出る）
   const hardBlockers = blockers.filter((b) => b !== t("pcap.block.noKey"));
 
   const start = async () => {
@@ -660,7 +659,7 @@ function ResultView({ run }: { run: PcapRunInfo }) {
     },
     {
       key: "verdict", label: t("pcap.col.verdict"), kind: "enum", getValue: (r) => r.verdict,
-      render: (r) => <VerdictBadge verdict={r.verdict} reason={r.verdict_reason} />,
+      render: (r) => <VerdictBadge verdict={r.verdict} reason={reasonText(r, t)} />,
     },
     {
       key: "detail", label: t("pcap.col.detail"), kind: "text", filterable: false, getValue: () => "",
@@ -720,8 +719,8 @@ function ResultView({ run }: { run: PcapRunInfo }) {
               </span>
             ))}
           </div>
-          {opened.verdict_reason && (
-            <p className="mt-2" style={{ color: "var(--text-muted)" }}>{t("pcap.reason")}: {opened.verdict_reason}</p>
+          {reasonText(opened, t) && (
+            <p className="mt-2" style={{ color: "var(--text-muted)" }}>{t("pcap.reason")}: {reasonText(opened, t)}</p>
           )}
         </div>
       )}
@@ -881,7 +880,6 @@ export default function PcapPage() {
 
       <RunForm
         sites={sites ?? []}
-        tokenConfigured={token?.configured}
         activeRun={activeRun}
         onStarted={onStarted}
       />

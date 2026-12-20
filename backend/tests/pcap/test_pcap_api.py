@@ -57,10 +57,27 @@ def _wait(c, rid, timeout=30):
     raise AssertionError("run did not finish")
 
 
-def test_run_requires_capture_token(client):
+def test_without_capture_token_the_standard_token_is_used(client):
+    """キャプチャ用トークンは任意。未設定なら標準のトークンで起動し、設定すればキャプチャ用を使う。"""
+    from types import SimpleNamespace
     c, _ = client
+    st = c.get("/api/pcap/capture-token").json()
+    assert st["configured"] is False and st["token_source"] == "standard"
     r = c.post("/api/pcap/runs", json={"site_id": SITE})
-    assert r.status_code == 400 and "キャプチャ用トークン" in r.json()["detail"]
+    assert r.status_code == 202
+    _wait(c, r.json()["run_id"])
+    assert c.put("/api/pcap/capture-token", json={"token": TOKEN}).json()["token_source"] == "capture"
+    assert c.get("/api/pcap/capture-token").json()["token_source"] == "capture"
+    assert c.delete("/api/pcap/capture-token").json()["token_source"] == "standard"
+
+    std = SimpleNamespace(mist_api_token="READ-TOKEN-SECRET-999", capture_api_token=None,
+                          mist_base_url="https://api.mist.com/api/v1")
+    api = api_mod._api_for_credential(std)
+    assert api._cap == api._read == {"Authorization": "Token READ-TOKEN-SECRET-999"}
+    cap = SimpleNamespace(**{**vars(std), "capture_api_token": TOKEN})
+    assert api_mod._api_for_credential(cap)._cap == {"Authorization": f"Token {TOKEN}"}
+    assert api_mod._api_for_credential(cap)._read == {"Authorization": "Token READ-TOKEN-SECRET-999"}
+    assert api_mod._api_for_credential(SimpleNamespace(**{**vars(std), "mist_api_token": None})) is None
 
 
 def test_token_value_never_returned_or_logged(client, caplog):
@@ -70,7 +87,7 @@ def test_token_value_never_returned_or_logged(client, caplog):
     r = c.put("/api/pcap/capture-token", json={"token": TOKEN}); bodies.append(r.text)
     assert r.status_code == 200 and r.json()["configured"] is True
     r = c.get("/api/pcap/capture-token"); bodies.append(r.text)
-    assert r.json() == {"configured": True, "environment": "Test"}
+    assert r.json() == {"configured": True, "token_source": "capture", "environment": "Test"}
     r = c.post("/api/pcap/runs", json={"site_id": SITE, "seconds": 3}); bodies.append(r.text)
     rid = r.json()["run_id"]
     bodies.append(str(_wait(c, rid)))
@@ -144,7 +161,10 @@ def test_write_and_file_endpoints_require_settings_key_when_configured(client):
     assert c.delete("/api/pcap/capture-token", headers=bad).status_code == 401
     assert c.get(f"/api/pcap/runs/{rid}/files/22222222-0000-4000-8000-000000000001",
                  headers=bad).status_code == 401
-    assert c.post("/api/pcap/runs", json={"site_id": SITE}).status_code != 401
+    r = c.post("/api/pcap/runs", json={"site_id": SITE})
+    assert r.status_code != 401
+    if r.status_code == 202:  # 標準のトークンで起動する。後片付けのため終了を待つ
+        _wait(c, r.json()["run_id"])
 
 
 def test_write_endpoints_fail_closed_without_settings_secret(client, monkeypatch):
@@ -181,6 +201,10 @@ def test_default_seconds_is_10_and_estimate_follows(client):
     body = c.post("/api/pcap/runs", json={"site_id": SITE}).json()
     assert c.get(f"/api/pcap/runs/{body['run_id']}").json()["seconds"] == 10
     assert body["estimate_seconds"] == body["groups_total"] * (10 + GROUP_OVERHEAD_SECONDS)
+    runner = api_mod._RUNNERS.get(body["run_id"])
+    if runner is not None:
+        runner.cancel()
+    _wait(c, body["run_id"])
     c.post(f"/api/pcap/runs/{body['run_id']}/cancel")
     _wait(c, body["run_id"])
 

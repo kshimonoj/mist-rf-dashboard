@@ -1,8 +1,8 @@
 """5GHz パケットキャプチャ API（/api/pcap）。
 
 - 実行は非同期ジョブ（スレッド）。サイトごとに同時 1 本
-- キャプチャ用トークン（Helpdesk）はアクティブな環境（credentials）に保存し、値は返さない
-- トークンの使い分け: 起動・停止・状態はキャプチャ用、一覧・ダウンロード・AP 統計は読み取り専用
+- キャプチャ用トークン（Helpdesk）は任意。アクティブな環境（credentials）に保存し、値は返さない
+- トークンの使い分け: 起動・停止・状態はキャプチャ用（未設定なら標準のトークン）、一覧・ダウンロード・AP 統計は標準のトークン
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 
 from pcap import store
 from pcap import candidates as cand
-from pcap.analysis import CRITERIA
+from pcap.analysis import CRITERIA, parse_reason
 from pcap.grouping import estimate_seconds, make_groups
 from pcap.mist_api import MistCaptureApi
 from pcap.radios import radios_from_ap_stats, norm_mac
@@ -51,8 +51,8 @@ _SITE_ACTIVE: dict[str, str] = {}
 # ---------------------------------------------------------------------------
 
 SETTINGS_SECRET_REQUIRED = (
-    "パケットキャプチャの書き込み操作には SETTINGS_SECRET の設定が必要です。"
-    "バックエンドの環境変数 SETTINGS_SECRET を設定し、X-Settings-Key ヘッダで同じ値を送ってください"
+    "パケットキャプチャの書き込み操作には管理パスワード（SETTINGS_SECRET）の設定が必要です。"
+    ".env に SETTINGS_SECRET を設定してバックエンドを再起動し、画面のサイドバーの「管理パスワード」に同じ値を入力してください"
 )
 
 
@@ -79,11 +79,25 @@ def _active_credential(db):
             or db.query(Credentials).first())
 
 
-def _api_for_credential(cred) -> Optional[MistCaptureApi]:
-    if cred is None or not cred.capture_api_token or not cred.mist_api_token:
+TOKEN_SOURCE_CAPTURE = "capture"
+TOKEN_SOURCE_STANDARD = "standard"
+
+
+def _token_source(cred) -> Optional[str]:
+    """キャプチャの起動・停止・状態に使うトークンの種類。キャプチャ用が無ければ標準のトークン。"""
+    if cred is None:
         return None
+    if cred.capture_api_token:
+        return TOKEN_SOURCE_CAPTURE
+    return TOKEN_SOURCE_STANDARD if cred.mist_api_token else None
+
+
+def _api_for_credential(cred) -> Optional[MistCaptureApi]:
+    if cred is None or not cred.mist_api_token:
+        return None
+    # 標準のトークンが読み取り専用なら Mist が 403 を返し、run は「権限不足」で中止する（DELETE は送らない）
     return MistCaptureApi(cred.mist_base_url or "https://api.mist.com/api/v1",
-                          cred.mist_api_token, cred.capture_api_token)
+                          cred.mist_api_token, cred.capture_api_token or cred.mist_api_token)
 
 
 def _default_api_factory(credential_id: Optional[int]) -> Optional[MistCaptureApi]:
@@ -102,7 +116,7 @@ api_factory: Callable[[Optional[int]], Optional[MistCaptureApi]] = _default_api_
 
 
 CAPTURE_TOKEN_IS_SETTINGS_KEY = (
-    "入力された値は設定キー（SETTINGS_SECRET）です。"
+    "入力された値は管理パスワード（SETTINGS_SECRET）です。"
     "ここには Helpdesk 権限の Mist API トークンを入力してください"
 )
 
@@ -117,6 +131,7 @@ def capture_token_status() -> dict[str, Any]:
     try:
         cred = _active_credential(db)
         return {"configured": bool(cred and cred.capture_api_token),
+                "token_source": _token_source(cred),
                 "environment": (cred.name if cred else None)}
     finally:
         db.close()
@@ -127,7 +142,7 @@ def set_capture_token(body: CaptureTokenBody) -> dict[str, Any]:
     token = (body.token or "").strip()
     if not token or len(token) > 512 or any(c.isspace() for c in token):
         raise HTTPException(status_code=400, detail="キャプチャ用トークンの形式が正しくありません")
-    # 設定キー（SETTINGS_SECRET）の取り違えを拒否する。登録すると Mist へ Authorization として送られてしまう
+    # 管理パスワード（SETTINGS_SECRET）の取り違えを拒否する。登録すると Mist へ Authorization として送られてしまう
     secret = _credentials._settings_secret or ""
     if secret.strip() and hmac.compare_digest(token.encode(), secret.strip().encode()):
         raise HTTPException(status_code=400, detail=CAPTURE_TOKEN_IS_SETTINGS_KEY)
@@ -139,7 +154,7 @@ def set_capture_token(body: CaptureTokenBody) -> dict[str, Any]:
         cred.capture_api_token = token
         db.commit()
         logger.info(f"pcap: capture token set for environment id={cred.id}")
-        return {"configured": True, "environment": cred.name}
+        return {"configured": True, "token_source": TOKEN_SOURCE_CAPTURE, "environment": cred.name}
     finally:
         db.close()
 
@@ -153,7 +168,7 @@ def delete_capture_token() -> dict[str, Any]:
             cred.capture_api_token = None
             db.commit()
             logger.info(f"pcap: capture token removed for environment id={cred.id}")
-        return {"configured": False, "environment": cred.name if cred else None}
+        return {"configured": False, "token_source": _token_source(cred), "environment": cred.name if cred else None}
     finally:
         db.close()
 
@@ -244,7 +259,7 @@ def create_run(body: RunCreate) -> dict[str, Any]:
     api = api_factory(cred_id)
     if api is None:
         raise HTTPException(status_code=400,
-                            detail="キャプチャ用トークン（Helpdesk 権限）が未設定です。設定してから実行してください")
+                            detail="Mist のトークンが未設定です。環境設定でトークンを登録してください")
 
     with _LOCK:
         if site_id in _SITE_ACTIVE:
@@ -405,6 +420,8 @@ def get_result(run_id: str, include_excluded: bool = Query(False)) -> dict[str, 
             "retry": c.retry, "retry_rate": c.retry_rate, "attribution": store.loads(c.attribution, {}),
             "heard_by": store.loads(c.heard_by, []), "listeners": store.loads(c.listeners, []),
             "verdict": c.verdict, "verdict_reason": c.verdict_reason,
+            # 画面で ja/en の文にするためのコードと件数（古い英語の文は None。そのときは verdict_reason を出す）
+            "reason_code": parse_reason(c.verdict_reason)[0], "reason_count": parse_reason(c.verdict_reason)[1],
         } for c in q.order_by(PcapRadioCount.id.asc()).all()]
         return {"run_id": run_id, "status": row.status, "seconds": row.seconds,
                 "criteria": store.loads(row.criteria_json, {}), "items": items}

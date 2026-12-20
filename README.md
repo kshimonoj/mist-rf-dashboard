@@ -1,5 +1,7 @@
 # mist-rf-dashboard
 
+[日本語](README.ja.md)
+
 A real-time monitoring and troubleshooting dashboard for Juniper Mist wireless networks.
 Visualize AP metrics, radio configurations, client experience (SLE), and automatically detect
 Wi-Fi issues across all sites.
@@ -23,6 +25,9 @@ Wi-Fi issues across all sites.
 - **RRM**: count RRM / radar channel changes across sites, split them into RADAR / POST_RADAR / RRM,
   and show the metrics just before and just after each change
   (see [RRM / RADAR Channel-Change Analysis](#rrm--radar-channel-change-analysis))
+- **Packet Capture**: run a short 5GHz capture on a site's APs and highlight radios that captured
+  no frames at all — a sign that the 5GHz radio has stopped
+  (see [Packet Capture (5GHz radio check)](#packet-capture-5ghz-radio-check))
 
 ![Site Detail with SLE](docs/screenshots/02-site-detail.png)
 
@@ -113,6 +118,7 @@ POLLING_INTERVAL_SECONDS=300
 TIMEZONE=Asia/Tokyo
 API_URL=http://localhost:8008
 CORS_ORIGINS=http://localhost:3007
+SETTINGS_SECRET=
 ```
 
 > **Note**: `.env` values are seeded into the database on first startup. After that, the GUI
@@ -673,7 +679,7 @@ to the most recent ones and **the sheet says so**; the full series stays in `sum
 
 ```bash
 python -m rrm analyze --logs /path/to/logs --out ./out            # every site
-python -m rrm analyze --logs /path/to/logs --out ./out   --site '1_Kyobashi' --site '3_HPEN_Osaka'   --from '2026-08-20 00:00' --to '2026-08-22 00:00'
+python -m rrm analyze --logs /path/to/logs --out ./out   --site 'Site A' --site 'Site B'   --from '2026-08-20 00:00' --to '2026-08-22 00:00'
 ```
 
 `--site` may be repeated and accepts a `site_id` or a `site_name`; omitting it analyses every site.
@@ -714,6 +720,81 @@ results are never read back as input.
 | `RRM_RESULTS_MAX_FILES` | `50` | Number of result **sets** to keep (xlsx+csv+json = 1 set) |
 | `RRM_RESULTS_MAX_TOTAL_MB` | `500` | Total size cap for `data/rrm_results/` |
 
+## Packet Capture (5GHz radio check)
+
+The **Packet Capture** page (`/pcap`) looks for one specific failure: the AP is online, but clients
+cannot connect because its **5GHz radio has stopped completely**. Such a radio captures no frames
+at all, and a reboot usually brings it back. The page runs a short 5GHz radiotap capture through
+the Mist API, counts frames per AP radio and frame type, and highlights the radios that captured
+nothing.
+
+### Requirements
+
+- **A Mist token with Helpdesk or higher permission.** A read-only token cannot start a capture
+  (Mist returns 403). Two ways to provide one:
+  - **recommended:** keep the standard token read-only and register a separate **capture token**
+    (Helpdesk) on the page. The standard token is used all the time for polling and is stored in
+    `data/mist.db`, so it is safer without write permission.
+  - or make the environment's standard token a Helpdesk token. The capture token is optional;
+    when it is not set, the standard token is used. The capture token is used only to start, stop and check the capture;
+    listing and downloading the files and reading AP stats use the standard token.
+- **`SETTINGS_SECRET` must be set** (see [Admin password (`SETTINGS_SECRET`)](#admin-password-settings_secret)).
+  Without it, starting, cancelling and deleting runs, and registering or deleting the capture
+  token, are refused.
+
+If the token has no permission, the run is aborted with a message saying that a token with
+Helpdesk or higher permission is needed. Nothing is started, so nothing has to be stopped.
+
+### Two ways to choose the APs
+
+1. **Whole site** — every AP of the selected site.
+2. **APs with no clients** — pick a time slot in the last 24 hours (in whole hours), list the APs
+   that had **no 5GHz clients** in it, and capture only the ones you check. The judgement uses the
+   collected client metrics in 10-minute buckets. An AP collected in less than half of the
+   buckets is shown as "cannot judge" and is not checked by default. Time slots with no client
+   records anywhere in the site are not used for the judgement, because then the collection
+   itself was not running.
+
+### How a run works
+
+- APs whose 5GHz channels overlap go into **different groups**, and the groups are captured one
+  after another. This keeps every captured frame attributable to a single radio. A run takes about
+  `groups × (seconds + 5)` seconds.
+- Capture length: **10 seconds by default**, 3–30 seconds allowed.
+- **Only one capture can run per site at a time** (a Mist limit). If someone else's capture is
+  already running, the run is aborted — that capture is **never stopped**.
+- Every capture this app starts is stopped by this app. A capture whose stop could not be
+  confirmed is stopped at the next startup, and Mist itself stops it after 60 seconds.
+- A run can be cancelled from the page.
+
+### Reading the result
+
+| Colour | Verdict | Meaning |
+|---|---|---|
+| Red | Suspected stop | 0 frames, **and** none of the APs on the same primary channel in the other groups heard this radio's beacons |
+| Yellow | Check | 0 frames, but other APs heard its beacons, or there is no AP on the same primary channel to cross-check with |
+| Grey | Cannot judge / not measured | the channel changed during the run, or the capture of that group failed |
+| (none) | OK | frames were captured |
+
+An AP's own beacons are **not** in its own capture. A healthy radio on a quiet channel (no clients,
+no neighbours on the same channel) can therefore capture 0 frames — that is why 0 frames alone is
+only yellow, and red needs the cross-check by other APs.
+
+The reason for each verdict is shown in Japanese or English. Results saved before this change show
+the reason as it was stored (English).
+
+### Other notes
+
+- In our tests we saw no visible client disconnects during a capture, but this is not guaranteed.
+- The second radio of a dual-5GHz AP is used only for grouping and attribution and is excluded
+  from the verdict.
+- Capture files (pcapng) are kept in `data/pcaps/` for **7 days**, with a **2 GB** total cap
+  (`PCAP_RETENTION_DAYS`, `PCAP_MAX_TOTAL_BYTES`). The files contain real MAC addresses, so the
+  page disables the download button while the demo mask is on. The API itself does not check the
+  mask: it follows the `SETTINGS_SECRET` rules below.
+- A saved file can be analysed offline: `python -m pcap analyze <file.pcapng> --radios <radios.json>`
+  (in `backend/`; `radios.json` lists the AP radios and their channels).
+
 ## Data Persistence
 
 All data is stored in the `./data/` directory:
@@ -724,6 +805,7 @@ data/
 ├── hangap_results/   # Saved hang-AP analysis results (xlsx + csv + json per run, rotated)
 ├── floorpeak_results/ # Saved floor-peak analysis results (xlsx + csv + json per run, rotated)
 ├── rrm_results/      # Saved RRM / RADAR analysis results (xlsx + csv + json per run, rotated)
+├── pcaps/            # Packet capture files (pcapng, 7 days / 2 GB)
 └── snapshots/        # Snapshot database files (max 2 slots)
 ```
 
@@ -816,18 +898,42 @@ Details, the per-column rules and the CLI equivalent: [`backend/pseudonymizer/RE
 - `mist_base_url` is restricted to `*.mist.com` to prevent SSRF / token exfiltration
 - Use environment-specific `.env` files (e.g. `.env.prod`) and keep them local
 
-### Protecting the Credentials API
+### Admin password (`SETTINGS_SECRET`)
 
-The `POST /api/credentials` endpoint modifies stored Mist API tokens. If your backend port
-(8008) is reachable by untrusted clients, set `SETTINGS_SECRET` in `.env`:
+`SETTINGS_SECRET` is an **admin password for this dashboard**. It has nothing to do with Mist API
+tokens.
 
-```env
-SETTINGS_SECRET=your_random_secret_here  # openssl rand -hex 32
-```
+**Setting it up**
 
-When set, the endpoint requires an `X-Settings-Key: <secret>` header. The GUI will prompt for
-the Admin Key automatically. If `SETTINGS_SECRET` is empty, the endpoint is open — acceptable
-for localhost-only deployments.
+1. Put a long random value in `.env`:
+   ```env
+   SETTINGS_SECRET=<long random value>   # e.g. the output of: openssl rand -hex 32
+   ```
+2. Apply it: `docker compose up -d`
+3. In the browser, enter the same value under **Admin password (SETTINGS_SECRET)** at the bottom
+   left of the sidebar. It is kept **per browser tab** and cleared when the tab is closed, so enter
+   it once in each tab you use.
+
+The browser sends it as the `X-Settings-Key` header.
+
+**Where it is needed**
+
+| Operation | `SETTINGS_SECRET` set | `SETTINGS_SECRET` not set |
+|---|---|---|
+| Viewing pages | not needed | works |
+| Packet capture: start / cancel / delete a run | admin password required | **refused** |
+| Capture token: register / delete | admin password required | **refused** |
+| Environments: add / edit / delete / switch | admin password required | allowed |
+| Packet capture: download a pcapng file | admin password required | allowed |
+| Other writes (deleting logs or analysis results, changing settings, uploading snapshots, …) | **not protected** | **not protected** |
+
+**What it protects, and what it does not**
+
+- It protects **only** the operations marked above: token and environment changes, and packet
+  capture. Other writes are open to anyone who can reach the API.
+- It does **not** protect against anyone who can log in to the server: they can read `.env`.
+- Ports 8008 and 3007 are published on all interfaces. Do not run the dashboard on an untrusted
+  network.
 
 ## Troubleshooting
 
@@ -888,6 +994,14 @@ endpoints in use:
 | `GET /sites/{site_id}/sle/site/{site_id}/metric/{metric}/summary?duration=` | Site-level SLE (capacity, throughput, coverage, time-to-connect, roaming, ap-availability) |
 | `GET /sites/{site_id}/sle/ap/{ap_id}/metric/{metric}/summary?duration=` | AP-level SLE (same 6 metrics) |
 | `GET /sites/{site_id}/sle/site/{site_id}/metric/{metric}/classifier/{classifier}/summary?duration=` | Classifier breakdown (e.g. wifi-interference, non-wifi-interference for the capacity metric) |
+
+### Packet Capture
+| Endpoint | Purpose |
+|---|---|
+| `POST /sites/{site_id}/pcaps/capture` | Start a 5GHz radiotap capture (Helpdesk or higher) |
+| `GET /sites/{site_id}/pcaps/capture` | Check whether a capture is running (Helpdesk or higher) |
+| `DELETE /sites/{site_id}/pcaps/capture` | Stop the running capture (Helpdesk or higher) |
+| `GET /sites/{site_id}/pcaps` | List captures and their download URLs |
 
 > All endpoints are called with `Authorization: Token <api_token>`. See the [official Mist API
 > reference](https://www.juniper.net/documentation/us/en/software/mist/api/http/api/introduction)

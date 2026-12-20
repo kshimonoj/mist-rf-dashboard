@@ -344,6 +344,16 @@ m3e-switch:not(:defined) { display: inline-block; width: 52px; height: 32px; }
   background: var(--bg-primary);
   color: var(--text-primary);
 }
+.app-settings-key-hint {
+  /* 長い文でサイドバーの幅を押し広げない（幅の計算に入れず、行の幅いっぱいで折り返す） */
+  flex: 1 1 100%;
+  width: 0;
+  min-width: 100%;
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
 .app-lang-toggle {
   display: inline-flex;
   border: 1px solid var(--md-sys-color-outline);

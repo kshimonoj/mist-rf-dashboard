@@ -42,6 +42,14 @@ def clients(mac, band="5", start=T0, end=T1, every=10, n=1):
     return out
 
 
+OTHER = "020000000009"  # サイト内の別の AP（端末の収集が動いていた証拠として 2.4GHz の端末を置く）
+
+
+def site_rows(start=T0, end=T1):
+    """サイト全体で端末の収集が動いていたことを示す行（判定対象とは別の AP、2.4GHz）。"""
+    return clients(OTHER, band="24", start=start, end=end)
+
+
 def by_mac(items):
     return {x["ap_mac"]: x for x in items}
 
@@ -77,7 +85,7 @@ def test_cases_from_spec():
 
 def test_exactly_half_collected_is_judged():
     aps = polls(MISSING, "AP-half", every=10, skip=lambda i: i % 2 == 1)  # 6/12
-    items = by_mac(judge_candidates(T0, T1, aps, []))
+    items = by_mac(judge_candidates(T0, T1, aps, site_rows()))
     assert items[MISSING]["collected_buckets"] == 6 and items[MISSING]["verdict"] == "candidate"
 
 
@@ -85,7 +93,7 @@ def test_client_rows_in_uncollected_buckets_are_ignored_and_window_is_half_open(
     # 後半 1 時間は ap_metrics が無い。そこにある端末の行は判定に使わない
     aps = polls(ALWAYS_ZERO, "AP", end=T0 + timedelta(hours=1)) + polls(ALWAYS_ZERO, "AP", end=T0 + timedelta(hours=1))
     cls = clients(ALWAYS_ZERO, start=T0 + timedelta(hours=1)) + [ClientSample(ALWAYS_ZERO, T1, "5", "02aa00000099")]
-    items = by_mac(judge_candidates(T0, T1, aps, cls))
+    items = by_mac(judge_candidates(T0, T1, aps, cls + site_rows()))
     assert items[ALWAYS_ZERO]["collected_buckets"] == 6 and items[ALWAYS_ZERO]["verdict"] == "candidate"
 
 
@@ -165,8 +173,30 @@ def test_future_buckets_are_not_counted_in_current_hour():
     """現在の時間を含む範囲では、まだ来ていないバケットを分母に入れない（全 AP が判定不可にならない）。"""
     now = T0 + timedelta(minutes=25)           # 10:25 → 始まっているバケットは 3 つ
     aps = polls(ALWAYS_ZERO, "AP-now", end=now)
-    items = by_mac(judge_candidates(T0, T0 + timedelta(hours=1), aps, [], now=now))
+    items = by_mac(judge_candidates(T0, T0 + timedelta(hours=1), aps, site_rows(end=now), now=now))
     assert items[ALWAYS_ZERO]["total_buckets"] == 3
     assert items[ALWAYS_ZERO]["verdict"] == "candidate"
     assert cand.elapsed_bucket_count(T0, T1, T0) == 0
     assert cand.elapsed_bucket_count(T0, T1, T1 + timedelta(hours=1)) == 12
+
+
+def test_buckets_without_any_client_rows_in_the_site_are_not_collected():
+    """サイト全体で端末の行が無いバケットは、端末の収集が止まっていた可能性があるので使わない。"""
+    aps = polls(ALWAYS_ZERO, "AP-zero")
+    # 行がまったく無い → 全バケットが収集なし → 判定不可（0 台の候補にしない）
+    items = by_mac(judge_candidates(T0, T1, aps, []))
+    assert items[ALWAYS_ZERO]["collected_buckets"] == 0 and items[ALWAYS_ZERO]["verdict"] == "unknown"
+    # 前半 1 時間だけサイトに行がある → 6/12 で判定する
+    items = by_mac(judge_candidates(T0, T1, aps, site_rows(end=T0 + timedelta(hours=1))))
+    assert items[ALWAYS_ZERO]["collected_buckets"] == 6 and items[ALWAYS_ZERO]["verdict"] == "candidate"
+    # 前半 50 分だけ → 5/12 で判定不可
+    items = by_mac(judge_candidates(T0, T1, aps, site_rows(end=T0 + timedelta(minutes=50))))
+    assert items[ALWAYS_ZERO]["collected_buckets"] == 5 and items[ALWAYS_ZERO]["verdict"] == "unknown"
+
+
+def test_rows_of_some_aps_count_for_the_whole_site():
+    """一部の AP にだけ行があるバケットは、サイト全体で収集が動いていたので、他の AP は 0 台とみなす。"""
+    aps = polls(ALWAYS_ZERO, "AP-zero") + polls(HAS_CLIENT, "AP-busy")
+    items = by_mac(judge_candidates(T0, T1, aps, clients(HAS_CLIENT, n=2)))
+    assert items[ALWAYS_ZERO]["collected_buckets"] == 12 and items[ALWAYS_ZERO]["verdict"] == "candidate"
+    assert items[HAS_CLIENT]["verdict"] == "not_candidate" and items[HAS_CLIENT]["max_clients_5g"] == 2

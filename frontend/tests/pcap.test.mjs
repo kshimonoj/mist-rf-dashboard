@@ -93,7 +93,7 @@ test("401 / 403 はそれぞれ別の理由を出す", () => {
   assert.equal(authErrorKey(403), "settingsKey.err403");
   assert.equal(authErrorKey(400), null);
   assert.match(ja["settingsKey.err403"], /SETTINGS_SECRET/);
-  assert.match(en["settingsKey.err401"], /settings key/i);
+  assert.match(en["settingsKey.err401"], /admin password/i);
 });
 
 test("中止理由の対応（他の人が実行中・権限不足）", () => {
@@ -132,4 +132,50 @@ test("設定キーは sessionStorage に保存し、使えなければメモリ�
   } finally {
     delete globalThis.sessionStorage;
   }
+});
+
+test("判定理由: コードは ja/en の文にし、古い結果（コードなし）は原文を出す", async () => {
+  const { reasonText, REASON_CODES } = await import("../src/lib/pcap.ts");
+  const tr = (dict) => (key, params = {}) =>
+    (dict[key] ?? key).replace(/\{(\w+)\}/g, (_, k) => String(params[k] ?? ""));
+  for (const code of REASON_CODES) {
+    assert.ok(ja[`pcap.reason.${code}`], `ja pcap.reason.${code}`);
+    assert.ok(en[`pcap.reason.${code}`], `en pcap.reason.${code}`);
+  }
+  const row = { reason_code: "zero_frames_heard_by", reason_count: 2, verdict_reason: "zero_frames_heard_by:2" };
+  assert.equal(reasonText(row, tr(ja)), "0 件。ただし他のグループの 2 本の無線がビーコンを受信");
+  assert.equal(reasonText(row, tr(en)), "0 frames; beacons heard by 2 radio(s) in other groups");
+  assert.equal(reasonText({ reason_code: "frames", reason_count: 1234 }, tr(ja)), "1234 フレームを観測");
+  // 古い結果: コードが無いので保存されていた英文をそのまま出す
+  const old = { reason_code: null, reason_count: null, verdict_reason: "total=0; beacons heard by 1 radio(s) in other groups" };
+  assert.equal(reasonText(old, tr(ja)), old.verdict_reason);
+  // 知らないコードも原文
+  assert.equal(reasonText({ reason_code: "future_code", verdict_reason: "raw" }, tr(ja)), "raw");
+  assert.equal(reasonText({}, tr(ja)), null);
+});
+
+test("管理パスワード: 表示名と 401/403 の文が新しい名前、ヘッダ名は X-Settings-Key のまま", () => {
+  assert.equal(ja["settingsKey.label"], "管理パスワード（SETTINGS_SECRET）");
+  assert.equal(en["settingsKey.label"], "Admin password (SETTINGS_SECRET)");
+  assert.equal(ja["settingsKey.hint"], ".env の SETTINGS_SECRET と同じ値を入力します。Mist のトークンとは別のものです");
+  for (const d of [ja, en]) {
+    assert.ok(!/設定キー|settings key/i.test(d["settingsKey.err401"] + d["settingsKey.err403"]));
+  }
+  assert.match(ja["settingsKey.err401"], /管理パスワード/);
+  assert.match(en["settingsKey.err401"], /admin password/i);
+  // どの文言にも旧名称が残っていない
+  for (const [k, v] of Object.entries(ja)) assert.ok(!v.includes("設定キー"), k);
+  for (const [k, v] of Object.entries(en)) assert.ok(!/settings key/i.test(v), k);
+  assert.ok(SETTINGS_KEY_ENDPOINTS.length > 0);
+});
+
+test("キャプチャ用トークンは任意: 403 の中止理由は Helpdesk 権限の案内になる", () => {
+  assert.equal(abortReasonKey("capture token is not permitted (HTTP 403)"), "pcap.abort.forbidden");
+  assert.equal(ja["pcap.abort.forbidden"],
+    "キャプチャには Helpdesk 以上の権限のトークンが必要です。標準のトークンを Helpdesk 権限のものにするか、キャプチャ用トークンを登録してください");
+  assert.match(en["pcap.abort.forbidden"], /Helpdesk/);
+  assert.equal(ja["pcap.block.noToken"], undefined);
+  assert.match(ja["pcap.token.notConfigured"], /標準のトークン/);
+  assert.match(ja["pcap.cand.help"], /サイト全体で端末の記録が無い時間帯は判定に使いません/);
+  assert.match(en["pcap.cand.help"], /no client records anywhere in the site/);
 });

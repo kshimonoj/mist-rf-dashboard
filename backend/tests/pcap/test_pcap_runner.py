@@ -118,7 +118,8 @@ def test_forbidden(pcap_db, tmp_path):
     api, _g, rid, r = setup(pcap_db, tmp_path)
     api.status_script = [Resp(403, {"detail": "forbidden"})]
     r.run()
-    assert api.count("POST") == 0 and run_row(pcap_db, rid)["abort_reason"] == ABORT_FORBIDDEN
+    assert api.count("POST") == 0 and api.count("DELETE") == 0
+    assert run_row(pcap_db, rid)["abort_reason"] == ABORT_FORBIDDEN
     api2, _g, rid2, r2 = setup(pcap_db, tmp_path)
     api2.start_script = [Resp(403, {"detail": "forbidden"})]
     r2.run()

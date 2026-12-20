@@ -1936,6 +1936,8 @@ export type PcapVerdictValue = "ok" | "suspect" | "dead" | "unknown" | "not_meas
 export interface PcapCaptureTokenStatus {
   configured: boolean;
   environment: string | null;
+  /** キャプチャに使うトークンの出どころ。capture = キャプチャ用、standard = 環境の標準のトークン（値は返らない） */
+  token_source: "capture" | "standard" | null;
 }
 
 export interface PcapGroupInfo {
@@ -1994,6 +1996,9 @@ export interface PcapResultRow {
   listeners: PcapHeard[];
   verdict: PcapVerdictValue;
   verdict_reason: string | null;
+  /** 判定理由のコード（画面で ja/en の文にする）。古い結果は null で、verdict_reason の原文を出す */
+  reason_code?: string | null;
+  reason_count?: number | null;
 }
 
 export interface PcapResult {

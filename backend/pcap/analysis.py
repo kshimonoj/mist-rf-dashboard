@@ -174,6 +174,34 @@ def _is_listener(listener: Radio, target: Radio) -> bool:
     return listener.key != target.key and listener.ap_mac != target.ap_mac and listener.channel == target.channel
 
 
+# 判定理由はコード（と件数）で保存し、画面で ja/en の文にする。形式は "code" または "code:N"
+REASON_DUAL5_EXCLUDED = "dual5_excluded"            # dual-5GHz の 2 本目（グループ分けと帰属にだけ使う）
+REASON_NOT_CAPTURED = "not_captured"                # そのグループ／AP のキャプチャ・取得に失敗した
+REASON_CHANNEL_CHANGED = "channel_changed"          # 実行中にチャネルか帯域が変わった
+REASON_FRAMES = "frames"                            # N 件のフレームがあった
+REASON_NO_LISTENER = "zero_frames_no_listener"      # 0 件。同じ主チャネルの聞き手が他のグループにいない
+REASON_HEARD_BY = "zero_frames_heard_by"            # 0 件。他のグループの N 本の無線がビーコンを受信した
+REASON_NOT_HEARD_BY = "zero_frames_not_heard_by"    # 0 件。他のグループの聞き手 N 本の誰も受信していない
+REASON_CODES = (REASON_DUAL5_EXCLUDED, REASON_NOT_CAPTURED, REASON_CHANNEL_CHANGED, REASON_FRAMES,
+                REASON_NO_LISTENER, REASON_HEARD_BY, REASON_NOT_HEARD_BY)
+
+
+def reason_code(code: str, n: Optional[int] = None) -> str:
+    return code if n is None else f"{code}:{n}"
+
+
+def parse_reason(reason: Optional[str]) -> tuple[Optional[str], Optional[int]]:
+    """保存済みの理由を (コード, 件数) にする。古い英語の文はコードが無いので (None, None)。"""
+    if not reason:
+        return None, None
+    code, _, num = reason.partition(":")
+    if code not in REASON_CODES:
+        return None, None
+    if not num:
+        return code, None
+    return (code, int(num)) if num.isdigit() else (None, None)
+
+
 def judge(groups: list[GroupInput], changed_radio_keys: Optional[set[str]] = None) -> list[dict[str, Any]]:
     """全グループの集計から、無線ごとの行（判定付き）を作る。"""
     changed = changed_radio_keys or set()
@@ -209,19 +237,19 @@ def judge(groups: list[GroupInput], changed_radio_keys: Optional[set[str]] = Non
                                       "channel": lr.channel, "group": gi})
             total = rc.total if rc else 0
             if r.role == ROLE_COLLISION_ONLY:
-                verdict, reason = VERDICT_EXCLUDED, "dual-5GHz radio (used for grouping and attribution only)"
+                verdict, reason = VERDICT_EXCLUDED, reason_code(REASON_DUAL5_EXCLUDED)
             elif g.counts is None or r.ap_mac not in g.measured_ap_macs:
-                verdict, reason = VERDICT_NOT_MEASURED, "capture of this group/AP failed or was not accepted"
+                verdict, reason = VERDICT_NOT_MEASURED, reason_code(REASON_NOT_CAPTURED)
             elif r.key in changed:
-                verdict, reason = VERDICT_UNKNOWN, "channel/bandwidth changed during the run"
+                verdict, reason = VERDICT_UNKNOWN, reason_code(REASON_CHANNEL_CHANGED)
             elif total >= OK_MIN_PACKETS:
-                verdict, reason = VERDICT_OK, f"total={total}"
+                verdict, reason = VERDICT_OK, reason_code(REASON_FRAMES, total)
             elif not listeners:
-                verdict, reason = VERDICT_SUSPECT, "total=0; no listener on the same primary channel in other groups"
+                verdict, reason = VERDICT_SUSPECT, reason_code(REASON_NO_LISTENER)
             elif heard_by:
-                verdict, reason = VERDICT_SUSPECT, f"total=0; beacons heard by {len(heard_by)} radio(s) in other groups"
+                verdict, reason = VERDICT_SUSPECT, reason_code(REASON_HEARD_BY, len(heard_by))
             else:
-                verdict, reason = VERDICT_DEAD, f"total=0; {len(listeners)} listener(s) in other groups heard no beacons"
+                verdict, reason = VERDICT_DEAD, reason_code(REASON_NOT_HEARD_BY, len(listeners))
             rows.append({
                 "group": g.index,
                 "ap_mac": r.ap_mac,

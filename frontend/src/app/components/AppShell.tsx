@@ -146,7 +146,7 @@ function SettingRow({
 }
 
 /**
- * 設定キー（X-Settings-Key）。値は sessionStorage に保存し（lib/settingsKey.ts）、画面には伏せ字で出す。
+ * 管理パスワード（SETTINGS_SECRET。ヘッダ名は X-Settings-Key）。値は sessionStorage に保存し（lib/settingsKey.ts）、画面には伏せ字で出す。
  * 書き込み系 API（パケットキャプチャ・環境の追加／切替など）はこの値を付けて送る。
  */
 function SettingsKeyRow({ compact, onExpand }: { compact: boolean; onExpand: () => void }) {
@@ -221,6 +221,7 @@ function SettingsKeyRow({ compact, onExpand }: { compact: boolean; onExpand: () 
               {t("settingsKey.clear")}
             </button>
           )}
+          <p className="app-settings-key-hint">{t("settingsKey.hint")}</p>
         </form>
       )}
     </div>

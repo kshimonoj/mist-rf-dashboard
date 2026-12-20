@@ -130,3 +130,12 @@ def test_rows_carry_reason_and_criteria_constants():
     rows = A.judge([G(0, [RA], counts([], [RA]))])
     assert rows[0]["verdict_reason"]
     assert set(A.CRITERIA) >= {"ok", "suspect", "dead", "listener_rule", "unknown", "not_measured"}
+
+
+def test_reason_codes_round_trip_and_old_text_is_kept():
+    assert A.parse_reason(A.reason_code(A.REASON_NOT_HEARD_BY, 2)) == (A.REASON_NOT_HEARD_BY, 2)
+    assert A.parse_reason(A.reason_code(A.REASON_NO_LISTENER)) == (A.REASON_NO_LISTENER, None)
+    # 保存済みの古い英語の文はコードとして扱わない（画面では元の文を出す）
+    assert A.parse_reason("total=0; no listener on the same primary channel in other groups") == (None, None)
+    assert A.parse_reason("frames:abc") == (None, None)
+    assert A.parse_reason(None) == (None, None)

@@ -113,3 +113,24 @@ export function abortReasonKey(reason: string | null | undefined): string | null
   if (reason.includes("after all captures had stopped")) return "pcap.abort.cancelTooLate";
   return null;
 }
+
+/** 判定理由のコード（バックエンドの analysis.REASON_CODES と同じ） */
+export const REASON_CODES = [
+  "dual5_excluded", "not_captured", "channel_changed", "frames",
+  "zero_frames_no_listener", "zero_frames_heard_by", "zero_frames_not_heard_by",
+] as const;
+
+/**
+ * 判定理由を画面の文にする。コードがあれば ja/en の文、無ければ（古い結果）保存されていた原文をそのまま返す。
+ * t は i18n の翻訳関数。
+ */
+export function reasonText(
+  row: { reason_code?: string | null; reason_count?: number | null; verdict_reason?: string | null },
+  t: (key: string, params?: Record<string, string | number>) => string,
+): string | null {
+  const code = row.reason_code;
+  if (code && (REASON_CODES as readonly string[]).includes(code)) {
+    return t(`pcap.reason.${code}`, { n: row.reason_count ?? 0 });
+  }
+  return row.verdict_reason ?? null;
+}
