@@ -19,7 +19,7 @@ export type NavId =
   | "hangap"
   | "floorpeak"
   | "rrm"
-  | "pcap"
+  | "radiocheck"
   | "report";
 
 export interface NavItem {
@@ -46,8 +46,9 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { id: "hangap", href: "/hangap", labelKey: "nav.hangap", icon: "wifi_off", maskBlocked: false },
   { id: "floorpeak", href: "/floorpeak", labelKey: "nav.floorpeak", icon: "bar_chart", maskBlocked: false },
   { id: "rrm", href: "/rrm", labelKey: "nav.rrm", icon: "cell_tower", maskBlocked: false },
+  // Radio Stuck Check（旧 Packet Capture。/pcap は next.config.mjs で /radio-check へ転送する）。
   // マスク ON でも選べる（AP 名・MAC・サイト名は仮名で表示し、pcapng のダウンロードだけ無効にする）
-  { id: "pcap", href: "/pcap", labelKey: "nav.pcap", icon: "radar", maskBlocked: false },
+  { id: "radiocheck", href: "/radio-check", labelKey: "nav.radioCheck", icon: "radar", maskBlocked: false },
   {
     id: "report", href: "/report", labelKey: "nav.report", icon: "description",
     maskBlocked: true, blockedReasonKey: "mask.reportBlocked",

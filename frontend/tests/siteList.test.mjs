@@ -31,7 +31,8 @@ test("取得失敗の理由コードから文を選ぶ。エラーでなけれ�
 
 test("サイト一覧を使う画面は、取得失敗を空の一覧として扱わず案内を出す", () => {
   const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
-  const pcap = read("../src/app/pcap/page.tsx");
+  // Radio Stuck Check のページと、そこから切り出したサイト選択のプルダウン
+  const pcap = read("../src/app/radio-check/page.tsx") + read("../src/app/components/SiteDropdown.tsx");
   // サイト選択のプルダウン: 0 件のときは失敗・読み込み中・本当に無い、のどれかを表示する
   assert.match(pcap, /sites\.length === 0 &&/);
   assert.match(pcap, /<SiteListError error=\{state\.error\}/);

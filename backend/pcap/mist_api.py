@@ -73,6 +73,10 @@ def _allowed_redirect_host(host: str) -> bool:
 MAX_REDIRECTS = 3
 
 
+# Mist の device id（00000000-0000-0000-1000-xxxxxxxxxxxx の形の UUID）
+DEVICE_ID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+
 @dataclass
 class Resp:
     code: int
@@ -121,6 +125,21 @@ class MistCaptureApi:
 
     def capture_stop(self, site_id: str) -> Resp:
         return self._call("DELETE", f"/sites/{site_id}/pcaps/capture", self._cap)
+
+    # -- 再起動ループ検証（キャプチャ用トークン。定期収集と API の上限を取り合わない） --------
+    def restart_device(self, site_id: str, device_id: str) -> Resp:
+        """AP を再起動する（Helpdesk 以上。読み取り専用のトークンは 403）。
+
+        device_id は Mist の応答の値を URL に埋め込むので、UUID の形でなければ送らない（別のパスに POST しないため）。
+        """
+        if not DEVICE_ID_RE.match(device_id or ""):
+            logger.warning("radio-check: restart skipped (device id is not a UUID)")
+            return Resp(400, {"detail": "invalid device id"})
+        return self._call("POST", f"/sites/{site_id}/devices/{device_id}/restart", self._cap, {})
+
+    def ap_stats_capture_token(self, site_id: str) -> Resp:
+        """起動待ちの AP 統計（キャプチャ用トークンで取る）。"""
+        return self._call("GET", f"/sites/{site_id}/stats/devices?type=ap", self._cap)
 
     # -- 読み取り（読み取り専用トークン） -------------------------------------
     def list_pcaps(self, site_id: str) -> Resp:

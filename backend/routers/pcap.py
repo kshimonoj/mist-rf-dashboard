@@ -25,6 +25,7 @@ from pcap.analysis import CRITERIA, parse_reason
 from pcap.grouping import estimate_seconds, make_groups
 from pcap.mist_api import MistCaptureApi
 from pcap.radios import radios_from_ap_stats, norm_mac
+from pcap import loop as rloop
 from pcap.runner import ABORT_CODES, CaptureRunner, cleanup_interrupted
 import routers.credentials as _credentials
 from routers.credentials import _check_settings_key
@@ -43,7 +44,10 @@ _SITE_RE = re.compile(r"^[0-9a-fA-F-]{8,64}$")
 
 _LOCK = threading.RLock()
 _RUNNERS: dict[str, CaptureRunner] = {}
+#: サイトごとの実行中（単発キャプチャの run id、または "loop:<loop id>"）。単発と再起動ループで共有する
 _SITE_ACTIVE: dict[str, str] = {}
+_LOOPS: dict[str, "rloop.LoopRunner"] = {}
+LOOP_PREFIX = "loop:"
 
 
 # ---------------------------------------------------------------------------
@@ -100,6 +104,26 @@ def _api_for_credential(cred) -> Optional[MistCaptureApi]:
                           cred.mist_api_token, cred.capture_api_token or cred.mist_api_token)
 
 
+def _loop_api_for_credential(cred) -> Optional[MistCaptureApi]:
+    """再起動ループ用: restart・キャプチャ・起動待ちの AP 統計まで、すべてキャプチャ用トークン
+    （未設定なら標準のトークン）で行う。定期収集のトークンと API の上限を取り合わないため。"""
+    if cred is None or not cred.mist_api_token:
+        return None
+    tok = cred.capture_api_token or cred.mist_api_token
+    return MistCaptureApi(cred.mist_base_url or "https://api.mist.com/api/v1", tok, tok)
+
+
+def _default_loop_api_factory(credential_id: Optional[int]) -> Optional[MistCaptureApi]:
+    from models import Credentials
+    db = store.session()
+    try:
+        cred = (db.query(Credentials).filter(Credentials.id == credential_id).first()
+                if credential_id is not None else _active_credential(db))
+        return _loop_api_for_credential(cred)
+    finally:
+        db.close()
+
+
 def _default_api_factory(credential_id: Optional[int]) -> Optional[MistCaptureApi]:
     from models import Credentials
     db = store.session()
@@ -113,6 +137,9 @@ def _default_api_factory(credential_id: Optional[int]) -> Optional[MistCaptureAp
 
 #: テストで差し替える
 api_factory: Callable[[Optional[int]], Optional[MistCaptureApi]] = _default_api_factory
+loop_api_factory: Callable[[Optional[int]], Optional[MistCaptureApi]] = _default_loop_api_factory
+#: テストで差し替える（LoopRunner に渡す追加の引数。時間を進める wait など）
+loop_runner_kwargs: dict[str, Any] = {}
 
 
 CAPTURE_TOKEN_IS_SETTINGS_KEY = (
@@ -268,8 +295,15 @@ def create_run(body: RunCreate) -> dict[str, Any]:
 
     with _LOCK:
         if site_id in _SITE_ACTIVE:
-            raise HTTPException(status_code=409, detail={"message": "このサイトでキャプチャを実行中です",
-                                                         "run_id": _SITE_ACTIVE[site_id]})
+            cur = _SITE_ACTIVE[site_id]
+            if cur.startswith(LOOP_PREFIX):
+                raise HTTPException(status_code=409, detail={
+                    "code": "loop_running",
+                    "message": "このサイトでは再起動ループ検証を実行中です。終わるか停止してから開始してください",
+                    "loop_id": cur[len(LOOP_PREFIX):]})
+            raise HTTPException(status_code=409, detail={"code": "run_running",
+                                                         "message": "このサイトでキャプチャを実行中です",
+                                                         "run_id": cur})
         _SITE_ACTIVE[site_id] = "pending"
     try:
         r = api.ap_stats(site_id)
@@ -391,7 +425,9 @@ def list_runs(limit: int = Query(50, ge=1, le=500)) -> dict[str, Any]:
     from models import PcapRun
     db = store.session()
     try:
-        rows = db.query(PcapRun).order_by(PcapRun.created_at.desc()).limit(limit).all()
+        # 再起動ループの周回で取ったキャプチャは、ループの詳細で見せる（単発の一覧には出さない）
+        rows = (db.query(PcapRun).filter(PcapRun.loop_id.is_(None))
+                .order_by(PcapRun.created_at.desc()).limit(limit).all())
         return {"items": [_run_summary(r) for r in rows]}
     finally:
         db.close()
@@ -455,6 +491,8 @@ def delete_run(run_id: str) -> dict[str, Any]:
         row = _get_run(db, run_id)
         if row.status in store.ACTIVE_STATUSES:
             raise HTTPException(status_code=409, detail="実行中の run は削除できません")
+        if row.loop_id:
+            raise HTTPException(status_code=409, detail="再起動ループのキャプチャは、ループごと削除してください")
     finally:
         db.close()
     store.delete_run_data(run_id)
@@ -485,6 +523,236 @@ def download_file(run_id: str, capture_id: str):
 
 
 # ---------------------------------------------------------------------------
+# 再起動ループ検証（Radio Stuck Check）
+# ---------------------------------------------------------------------------
+
+
+class LoopCreate(BaseModel):
+    site_id: str
+    max_hours: Optional[int] = None
+    max_cycles: Optional[int] = None
+    #: 画面の確認ダイアログでチェックを入れたか（全台を繰り返し再起動するため、サーバでも確かめる）
+    confirm: bool = False
+
+
+def _loop_summary(row) -> dict[str, Any]:
+    return {
+        "loop_id": row.id,
+        "site_id": row.site_id,
+        "status": row.status,
+        "stop_code": row.stop_code,
+        "stop_detail": store.loads(row.stop_detail, {}),
+        "phase": row.phase,
+        "phase_started_at": fmt_dt(row.phase_started_at) if row.phase_started_at else None,
+        "max_hours": row.max_hours,
+        "max_cycles": row.max_cycles,
+        "cycles_done": row.cycles_done or 0,
+        "current_cycle": row.current_cycle or 0,
+        "ap_count": row.ap_count or 0,
+        "detected": store.loads(row.detected_json, []),
+        "token_source": row.token_source,
+        "created_at": fmt_dt(row.created_at) if row.created_at else None,
+        "started_at": fmt_dt(row.started_at) if row.started_at else None,
+        "deadline_at": fmt_dt(row.deadline_at) if row.deadline_at else None,
+        "finished_at": fmt_dt(row.finished_at) if row.finished_at else None,
+    }
+
+
+def _loop_thread_main(runner: "rloop.LoopRunner", site_id: str) -> None:
+    try:
+        runner.run()
+    except Exception:  # noqa: BLE001
+        logger.exception("radio-check: loop crashed")
+        rloop.update_loop(runner.loop_id, status=rloop.STATUS_FAILED, stop_code=rloop.STOP_UNEXPECTED,
+                          phase=None, finished_at=store.now_utc())
+    finally:
+        with _LOCK:
+            _LOOPS.pop(runner.loop_id, None)
+            if _SITE_ACTIVE.get(site_id) == LOOP_PREFIX + runner.loop_id:
+                _SITE_ACTIVE.pop(site_id, None)
+        try:
+            store.rotate()
+        except Exception:  # noqa: BLE001
+            logger.exception("pcap: rotate failed")
+
+
+@router.post("/loops", status_code=202, dependencies=[Depends(_require_settings_key)])
+def create_loop(body: LoopCreate) -> dict[str, Any]:
+    from models import PcapLoop
+
+    site_id = (body.site_id or "").strip()
+    if not _SITE_RE.match(site_id):
+        raise HTTPException(status_code=400, detail="site_id が正しくありません")
+    hours = rloop.HOURS_DEFAULT if body.max_hours is None else int(body.max_hours)
+    if not (rloop.HOURS_MIN <= hours <= rloop.HOURS_MAX):
+        raise HTTPException(status_code=400,
+                            detail=f"上限時間は {rloop.HOURS_MIN}〜{rloop.HOURS_MAX} 時間で指定してください")
+    cycles = body.max_cycles
+    if cycles is not None and not (1 <= int(cycles) <= 100000):
+        raise HTTPException(status_code=400, detail="最大周回数は 1 以上で指定してください（空欄なら無制限）")
+    if not body.confirm:
+        raise HTTPException(status_code=400, detail="確認のチェックが必要です")
+
+    db = store.session()
+    try:
+        cred = _active_credential(db)
+        cred_id = cred.id if cred else None
+        token_source = _token_source(cred)
+    finally:
+        db.close()
+    api = loop_api_factory(cred_id)
+    if api is None:
+        raise HTTPException(status_code=400,
+                            detail="Mist のトークンが未設定です。環境設定でトークンを登録してください")
+
+    with _LOCK:
+        # 開始の途中（"loop:pending"。_LOOPS に入る前）も実行中として数える。数えないと、別サイトへの並行した開始が
+        # 2 本とも通り、2 サイトの再起動が同時に回る
+        if _LOOPS or any(v.startswith(LOOP_PREFIX) for v in _SITE_ACTIVE.values()):
+            raise HTTPException(status_code=409, detail={
+                "code": "loop_running", "message": "再起動ループ検証は同時に 1 サイトだけ実行できます",
+                "loop_id": next(iter(_LOOPS), None)})
+        if site_id in _SITE_ACTIVE:
+            raise HTTPException(status_code=409, detail={
+                "code": "run_running", "message": "このサイトでキャプチャを実行中です。終わってから開始してください"})
+        _SITE_ACTIVE[site_id] = LOOP_PREFIX + "pending"
+    loop_id = uuid.uuid4().hex
+    try:
+        db = store.session()
+        try:
+            db.add(PcapLoop(id=loop_id, site_id=site_id, credential_id=cred_id, token_source=token_source,
+                            status="queued", max_hours=hours, max_cycles=cycles, cycles_done=0,
+                            current_cycle=0, created_at=store.now_utc()))
+            db.commit()
+        finally:
+            db.close()
+        runner = rloop.LoopRunner(api, loop_id, site_id, hours, cycles, credential_id=cred_id,
+                                  token_source=token_source, **loop_runner_kwargs)
+        with _LOCK:
+            _LOOPS[loop_id] = runner
+            _SITE_ACTIVE[site_id] = LOOP_PREFIX + loop_id
+        threading.Thread(target=_loop_thread_main, args=(runner, site_id), daemon=True,
+                         name=f"radio-check-{loop_id[:8]}").start()
+    except BaseException:
+        # どこで失敗しても、サイトのロックと実行中の登録を外し、作った行は失敗にする（残すと再起動まで開始できない）
+        with _LOCK:
+            _LOOPS.pop(loop_id, None)
+            if _SITE_ACTIVE.get(site_id) in (LOOP_PREFIX + "pending", LOOP_PREFIX + loop_id):
+                _SITE_ACTIVE.pop(site_id, None)
+        try:
+            rloop.update_loop(loop_id, status=rloop.STATUS_FAILED, stop_code=rloop.STOP_UNEXPECTED,
+                              finished_at=store.now_utc())
+        except Exception:  # noqa: BLE001
+            logger.exception("radio-check: could not mark the loop failed")
+        raise
+    return {"loop_id": loop_id, "status": "queued", "max_hours": hours, "max_cycles": cycles}
+
+
+@router.get("/loops")
+def list_loops(limit: int = Query(50, ge=1, le=500)) -> dict[str, Any]:
+    from models import PcapLoop
+    db = store.session()
+    try:
+        rows = db.query(PcapLoop).order_by(PcapLoop.created_at.desc()).limit(limit).all()
+        return {"items": [_loop_summary(r) for r in rows]}
+    finally:
+        db.close()
+
+
+@router.get("/loops/status")
+def loops_status() -> dict[str, Any]:
+    """左ナビの印: 実行中のループと、最後に終わったループ（検出で止まったか）。"""
+    from models import PcapLoop
+    db = store.session()
+    try:
+        running = (db.query(PcapLoop).filter(PcapLoop.status.in_(rloop.ACTIVE_STATUSES))
+                   .order_by(PcapLoop.created_at.desc()).first())
+        last = (db.query(PcapLoop).filter(~PcapLoop.status.in_(rloop.ACTIVE_STATUSES))
+                .order_by(PcapLoop.finished_at.desc(), PcapLoop.created_at.desc()).first())
+        return {
+            "running": ({"loop_id": running.id, "site_id": running.site_id, "phase": running.phase,
+                         "current_cycle": running.current_cycle or 0} if running else None),
+            "last": ({"loop_id": last.id, "status": last.status, "stop_code": last.stop_code,
+                      "finished_at": fmt_dt(last.finished_at) if last.finished_at else None} if last else None),
+        }
+    finally:
+        db.close()
+
+
+def _get_loop(db, loop_id: str):
+    from models import PcapLoop
+    row = db.query(PcapLoop).filter(PcapLoop.id == loop_id).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="ループが見つかりません")
+    return row
+
+
+@router.get("/loops/{loop_id}")
+def get_loop(loop_id: str) -> dict[str, Any]:
+    from models import PcapGroup, PcapLoopCycle
+    db = store.session()
+    try:
+        row = _get_loop(db, loop_id)
+        cycles = (db.query(PcapLoopCycle).filter(PcapLoopCycle.loop_id == loop_id)
+                  .order_by(PcapLoopCycle.cycle_no.asc()).all())
+        out = _loop_summary(row)
+        items = []
+        for c in cycles:
+            recaps = store.loads(c.recaptures_json, [])
+            run_ids = [r for r in [c.pcap_run_id] + [x.get("run_id") for x in recaps] if r]
+            files = []
+            if run_ids:
+                for g in (db.query(PcapGroup).filter(PcapGroup.run_id.in_(run_ids), PcapGroup.file_name.isnot(None))
+                          .order_by(PcapGroup.id.asc()).all()):
+                    files.append({"run_id": g.run_id, "capture_id": g.capture_id, "group": g.group_index,
+                                  "ap_macs": store.loads(g.ap_macs, []), "file_bytes": g.file_bytes})
+            items.append({
+                "cycle": c.cycle_no, "status": c.status, "error": c.error,
+                "restart_sent_at": fmt_dt(c.restart_sent_at) if c.restart_sent_at else None,
+                "all_up_at": fmt_dt(c.all_up_at) if c.all_up_at else None,
+                "capture_started_at": fmt_dt(c.capture_started_at) if c.capture_started_at else None,
+                "capture_ended_at": fmt_dt(c.capture_ended_at) if c.capture_ended_at else None,
+                "finished_at": fmt_dt(c.finished_at) if c.finished_at else None,
+                # 画面のマスク（lib/mask.ts）はキー名で置き換え、辞書のキーは置き換えない。MAC は値として返す
+                "resent": [{"ap_mac": m} for m in store.loads(c.resent_ap_macs, [])],
+                "counts": [{"ap_mac": m, **v} for m, v in sorted(store.loads(c.counts_json, {}).items())],
+                "recaptures": recaps,
+                "pcap_run_id": c.pcap_run_id,
+                "files": files,
+            })
+        out["cycles"] = items
+        return out
+    finally:
+        db.close()
+
+
+@router.post("/loops/{loop_id}/cancel", dependencies=[Depends(_require_settings_key)])
+def cancel_loop(loop_id: str) -> dict[str, Any]:
+    with _LOCK:
+        runner = _LOOPS.get(loop_id)
+    if runner is None:
+        raise HTTPException(status_code=409, detail="実行中ではありません")
+    runner.cancel()
+    return {"loop_id": loop_id, "cancelling": True, "phase": runner.phase}
+
+
+@router.delete("/loops/{loop_id}", dependencies=[Depends(_require_settings_key)])
+def delete_loop(loop_id: str) -> dict[str, Any]:
+    with _LOCK:
+        if loop_id in _LOOPS:
+            raise HTTPException(status_code=409, detail="実行中のループは削除できません。先に停止してください")
+    db = store.session()
+    try:
+        row = _get_loop(db, loop_id)
+        if row.status in rloop.ACTIVE_STATUSES:
+            raise HTTPException(status_code=409, detail="実行中のループは削除できません")
+    finally:
+        db.close()
+    store.delete_loop_data(loop_id)
+    return {"loop_id": loop_id, "deleted": True}
+
+
+# ---------------------------------------------------------------------------
 # 起動時・定期処理
 # ---------------------------------------------------------------------------
 
@@ -497,6 +765,14 @@ def startup_cleanup() -> None:
             logger.info(f"pcap: stopped {n} leftover capture(s) started by this app")
     except Exception:  # noqa: BLE001
         logger.exception("pcap: startup cleanup failed")
+    try:
+        with _LOCK:
+            mine = set(_LOOPS)
+        n = rloop.cleanup_interrupted_loops(exclude=mine)
+        if n:
+            logger.info(f"radio-check: marked {n} loop(s) interrupted by application restart")
+    except Exception:  # noqa: BLE001
+        logger.exception("radio-check: startup cleanup failed")
     try:
         store.rotate()
     except Exception:  # noqa: BLE001

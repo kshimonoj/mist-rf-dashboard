@@ -1,0 +1,740 @@
+"use client";
+
+/**
+ * Radio Stuck Check の「再起動ループ検証」タブ（47番。バックエンドは /api/pcap/loops）。
+ *
+ * サイトの AP を同時に再起動 → 全台の 5GHz が戻るのを待つ → 短いキャプチャで AP ごとの件数を数える、を
+ * 上限（時間・周回数）まで繰り返す。0 件の AP が出たら（単独 30 秒の取り直しでも 0 件なら）止まる。
+ *
+ * - 実行はサーバ側のスレッド。ブラウザを閉じても続き、画面は開き直すと実行中のループを表示する
+ * - 書き込み（開始・強制停止・削除）は管理パスワード（X-Settings-Key）付き（lib/api.ts の pcapWrite）
+ * - AP 名・MAC は API の応答をマスクしてから表示する（件数は配列で返り、MAC は値として持つ）
+ */
+
+import { Loader2, Square, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import useSWR from "swr";
+import DownloadLink from "@/app/components/DownloadLink";
+import ModalShell from "@/app/components/ModalShell";
+import SiteDropdown, { SiteListState } from "@/app/components/SiteDropdown";
+import SiteListError from "@/app/components/SiteListError";
+import { useI18n } from "@/app/i18n";
+import { useTimezone } from "@/app/providers";
+import {
+  ApiError,
+  cancelLoop,
+  deleteLoop,
+  fetchLoop,
+  fetchLoops,
+  getPcapFileUrl,
+  LoopCycle,
+  LoopDetail,
+  LoopSummary,
+  SiteInfo,
+  startLoop,
+} from "@/lib/api";
+import { authErrorKey } from "@/lib/pcap";
+import {
+  bootReasonKey,
+  cycleStatusKey,
+  formatDuration,
+  isLoopActive,
+  LOOP_HOURS_DEFAULT,
+  LOOP_HOURS_MAX,
+  LOOP_HOURS_MIN,
+  phaseKey,
+  secondsSince,
+  secondsUntil,
+  statusColor,
+  statusKey,
+  stopKey,
+  validateLoopForm,
+} from "@/lib/radioLoop";
+import { getSettingsKey, SETTINGS_KEY_EVENT } from "@/lib/settingsKey";
+import { toLocalString } from "@/lib/time";
+
+type TFn = (key: string, params?: Record<string, string | number>) => string;
+
+const cardStyle = { borderColor: "var(--border-cyan)", backgroundColor: "var(--bg-card)" };
+const inputStyle = {
+  borderColor: "var(--chart-grid)",
+  backgroundColor: "var(--bg-primary)",
+  color: "var(--text-primary)",
+};
+const buttonStyle = { borderColor: "var(--border-cyan)", color: "var(--cyan)" };
+
+/** API のエラーを、何が足りないかが分かる言葉にする */
+function loopErrorText(e: unknown, t: TFn): string {
+  if (e instanceof ApiError) {
+    if (e.code === "loop_running") return t("rc.err.loopRunning");
+    if (e.code === "run_running") return t("rc.err.runRunning");
+    const key = authErrorKey(e.status);
+    return key ? `${t(key)}（${e.message}）` : e.message;
+  }
+  return e instanceof Error ? e.message : String(e);
+}
+
+function useSettingsKeyPresent(): boolean {
+  const [present, setPresent] = useState(false);
+  useEffect(() => {
+    const update = () => setPresent(getSettingsKey() !== "");
+    update();
+    window.addEventListener(SETTINGS_KEY_EVENT, update);
+    return () => window.removeEventListener(SETTINGS_KEY_EVENT, update);
+  }, []);
+  return present;
+}
+
+/** 1 秒ごとに進む現在時刻（経過・残りの表示用）。active の間だけ動かす */
+function useNow(active: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [active]);
+  return now;
+}
+
+function Notice({ kind, children }: { kind: "error" | "info" | "ok" | "warn"; children: React.ReactNode }) {
+  const color = kind === "error" ? "var(--red)" : kind === "ok" ? "var(--green)"
+    : kind === "warn" ? "var(--yellow)" : "var(--text-secondary)";
+  return (
+    <p className="text-xs mt-2 whitespace-pre-wrap" style={{ color }} role={kind === "error" ? "alert" : undefined}>
+      {children}
+    </p>
+  );
+}
+
+function SleepWarning() {
+  const { t } = useI18n();
+  return (
+    <p className="text-xs px-3 py-2 rounded border" style={{ borderColor: "var(--yellow)", color: "var(--yellow)" }}>
+      {t("rc.sleepWarning")}
+    </p>
+  );
+}
+
+function StatusBadge({ status }: { status: string }) {
+  const { t } = useI18n();
+  const color = statusColor(status);
+  return (
+    <span
+      className="inline-block px-1.5 py-0.5 rounded border text-[11px] whitespace-nowrap"
+      style={{ borderColor: color, color }}
+    >
+      {t(statusKey(status))}
+    </span>
+  );
+}
+
+function siteName(sites: SiteInfo[], id: string): string {
+  return sites.find((s) => s.id === id)?.name ?? id;
+}
+
+// ---------------------------------------------------------------------------
+// 開始フォームと確認ダイアログ
+// ---------------------------------------------------------------------------
+
+function LoopForm({
+  sites, siteState, running, busySiteIds, onStarted,
+}: {
+  sites: SiteInfo[];
+  siteState: SiteListState;
+  running: LoopSummary | null;
+  busySiteIds: string[];
+  onStarted: (loopId: string) => void;
+}) {
+  const { t } = useI18n();
+  const keyPresent = useSettingsKeyPresent();
+  const [siteId, setSiteId] = useState("");
+  const [hours, setHours] = useState(LOOP_HOURS_DEFAULT);
+  const [maxCycles, setMaxCycles] = useState("");
+  const [confirming, setConfirming] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!siteId && sites.length === 1) setSiteId(sites[0].id);
+  }, [sites, siteId]);
+
+  const site = sites.find((s) => s.id === siteId);
+  const form = validateLoopForm({ hours, maxCycles });
+  const blockers: string[] = [];
+  if (!keyPresent) blockers.push(t("pcap.block.noKey"));
+  if (running) blockers.push(t("rc.block.running"));
+  if (siteId && busySiteIds.includes(siteId)) blockers.push(t("rc.block.captureRunning"));
+  if (!siteId) blockers.push(t("pcap.block.noSite"));
+  if (site && site.ap_count === 0) blockers.push(t("rc.block.noAps"));
+  for (const k of form.errors) blockers.push(t(k, { min: LOOP_HOURS_MIN, max: LOOP_HOURS_MAX }));
+  // 管理パスワードの欠如はサーバが理由を返すので、押せるようにしておく（押すと拒否の理由が出る）
+  const hardBlockers = blockers.filter((b) => b !== t("pcap.block.noKey"));
+
+  return (
+    <section className="border rounded-lg p-4 space-y-3" style={cardStyle}>
+      <h2 className="text-sm font-semibold" style={{ color: "var(--cyan)" }}>{t("rc.form.title")}</h2>
+      <p className="text-xs" style={{ color: "var(--text-secondary)" }}>{t("rc.form.help")}</p>
+      <SleepWarning />
+
+      <div className="flex flex-wrap items-end gap-4 text-xs" style={{ color: "var(--text-secondary)" }}>
+        <div className="flex flex-col gap-1">
+          {t("pcap.site")}
+          <SiteDropdown sites={sites} value={siteId} onChange={setSiteId} state={siteState} />
+          {sites.length === 0 && <SiteListError error={siteState.error} onRetry={siteState.retry} />}
+        </div>
+        <label className="flex flex-col gap-1">
+          {t("rc.form.hours", { min: LOOP_HOURS_MIN, max: LOOP_HOURS_MAX })}
+          <input
+            type="number"
+            min={LOOP_HOURS_MIN}
+            max={LOOP_HOURS_MAX}
+            value={Number.isNaN(hours) ? "" : hours}
+            onChange={(e) => setHours(parseInt(e.target.value, 10))}
+            className="px-2 py-1.5 rounded border text-sm w-24"
+            style={inputStyle}
+          />
+        </label>
+        <label className="flex flex-col gap-1">
+          {t("rc.form.maxCycles")}
+          <input
+            type="number"
+            min={1}
+            value={maxCycles}
+            placeholder={t("rc.form.maxCyclesPlaceholder")}
+            onChange={(e) => setMaxCycles(e.target.value)}
+            className="px-2 py-1.5 rounded border text-sm w-40"
+            style={inputStyle}
+          />
+        </label>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-3">
+        <button
+          onClick={() => { setErr(null); setConfirming(true); }}
+          disabled={hardBlockers.length > 0}
+          className="flex items-center gap-1.5 px-4 py-2 rounded border text-sm disabled:opacity-40"
+          style={buttonStyle}
+        >
+          {t("rc.form.start")}
+        </button>
+        {blockers.length > 0 && (
+          <span className="text-xs" style={{ color: "var(--text-muted)" }}>{blockers.join(" / ")}</span>
+        )}
+      </div>
+      {err && <Notice kind="error">{err}</Notice>}
+
+      {confirming && site && (
+        <ConfirmDialog
+          site={site}
+          hours={hours}
+          maxCycles={form.maxCycles}
+          onClose={() => setConfirming(false)}
+          onStarted={(id) => { setConfirming(false); onStarted(id); }}
+          onError={(m) => { setConfirming(false); setErr(m); }}
+        />
+      )}
+    </section>
+  );
+}
+
+function ConfirmDialog({
+  site, hours, maxCycles, onClose, onStarted, onError,
+}: {
+  site: SiteInfo;
+  hours: number;
+  maxCycles: number | null;
+  onClose: () => void;
+  onStarted: (loopId: string) => void;
+  onError: (message: string) => void;
+}) {
+  const { t } = useI18n();
+  const [agreed, setAgreed] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const start = async () => {
+    setBusy(true);
+    try {
+      const r = await startLoop({ site_id: site.id, max_hours: hours, max_cycles: maxCycles, confirm: agreed });
+      onStarted(r.loop_id);
+    } catch (e) {
+      onError(loopErrorText(e, t));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <ModalShell onClose={onClose} title={t("rc.confirm.title")} widthClass="max-w-lg" dismissible={!busy}
+      bodyClass="p-5 space-y-4">
+      <dl className="text-xs grid grid-cols-[auto_1fr] gap-x-4 gap-y-1" style={{ color: "var(--text-secondary)" }}>
+        <dt>{t("pcap.site")}</dt><dd style={{ color: "var(--text-primary)" }}>{site.name}</dd>
+        <dt>{t("rc.confirm.limit")}</dt>
+        <dd style={{ color: "var(--text-primary)" }}>
+          {maxCycles === null
+            ? t("rc.confirm.limitHours", { h: hours })
+            : t("rc.confirm.limitBoth", { h: hours, n: maxCycles })}
+        </dd>
+      </dl>
+      <SleepWarning />
+      <label className="flex items-start gap-2 text-sm cursor-pointer" style={{ color: "var(--text-primary)" }}>
+        <input
+          type="checkbox"
+          className="mt-1"
+          checked={agreed}
+          onChange={(e) => setAgreed(e.target.checked)}
+        />
+        <span>{t("rc.confirm.check", { n: site.ap_count })}</span>
+      </label>
+      <div className="flex justify-end gap-2">
+        <button onClick={onClose} disabled={busy} className="px-3 py-1.5 rounded border text-xs disabled:opacity-40"
+          style={{ borderColor: "var(--chart-grid)", color: "var(--text-secondary)" }}>
+          {t("rc.confirm.cancel")}
+        </button>
+        <button onClick={start} disabled={!agreed || busy}
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded border text-xs disabled:opacity-40"
+          style={{ borderColor: "var(--red)", color: "var(--red)" }}>
+          {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+          {t("rc.confirm.start")}
+        </button>
+      </div>
+    </ModalShell>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// AP ごとの件数（1 周分）
+// ---------------------------------------------------------------------------
+
+function CountsTable({ cycle, detectedMacs }: { cycle: LoopCycle; detectedMacs: Set<string> }) {
+  const { t } = useI18n();
+  if (cycle.counts.length === 0) {
+    return <p className="text-xs" style={{ color: "var(--text-muted)" }}>{t("rc.counts.none")}</p>;
+  }
+  return (
+    <table className="text-xs">
+      <thead>
+        <tr style={{ color: "var(--text-muted)" }}>
+          <th className="text-left px-2 py-1">{t("rc.counts.ap")}</th>
+          <th className="text-right px-2 py-1">{t("rc.counts.channel")}</th>
+          <th className="text-right px-2 py-1">{t("rc.counts.count")}</th>
+          <th className="text-right px-2 py-1">{t("rc.counts.recapture")}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {cycle.counts.map((c) => {
+          const dead = detectedMacs.has(c.ap_mac);
+          return (
+            <tr
+              key={c.ap_mac}
+              className="border-t"
+              style={{
+                borderColor: "var(--chart-grid)",
+                color: dead ? "var(--red)" : "var(--text-primary)",
+                backgroundColor: dead ? "rgba(255,80,80,0.08)" : undefined,
+              }}
+            >
+              <td className="px-2 py-1">
+                {c.ap_name || c.ap_mac}
+                {dead && <span className="ml-2 font-semibold">{t("rc.counts.dead")}</span>}
+              </td>
+              <td className="px-2 py-1 text-right font-mono">{c.channel ?? "-"}</td>
+              <td className="px-2 py-1 text-right font-mono">{c.count ?? "-"}</td>
+              <td className="px-2 py-1 text-right font-mono">{c.recaptured ? (c.recapture_count ?? "-") : ""}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
+function cycleSeconds(c: LoopCycle): number | null {
+  if (!c.restart_sent_at || !c.finished_at) return null;
+  const a = Date.parse(c.restart_sent_at);
+  const b = Date.parse(c.finished_at);
+  return Number.isNaN(a) || Number.isNaN(b) ? null : Math.max(0, (b - a) / 1000);
+}
+
+function bootSeconds(c: LoopCycle): number | null {
+  if (!c.restart_sent_at || !c.all_up_at) return null;
+  const a = Date.parse(c.restart_sent_at);
+  const b = Date.parse(c.all_up_at);
+  return Number.isNaN(a) || Number.isNaN(b) ? null : Math.max(0, (b - a) / 1000);
+}
+
+// ---------------------------------------------------------------------------
+// 実行中
+// ---------------------------------------------------------------------------
+
+function RunningView({ loop, sites, onCancelled }: { loop: LoopDetail; sites: SiteInfo[]; onCancelled: () => void }) {
+  const { t } = useI18n();
+  const now = useNow(true);
+  const [busy, setBusy] = useState(false);
+  const [requested, setRequested] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const stop = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await cancelLoop(loop.loop_id);
+      setRequested(true);
+      onCancelled();
+    } catch (e) {
+      setErr(loopErrorText(e, t));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const elapsed = secondsSince(loop.started_at, now);
+  const remaining = secondsUntil(loop.deadline_at, now);
+  const phaseElapsed = secondsSince(loop.phase_started_at, now);
+  const pk = phaseKey(loop.phase);
+  const lastDone = [...loop.cycles].reverse().find((c) => c.status === "passed" || c.counts.length > 0);
+
+  return (
+    <section className="border rounded-lg p-4 space-y-3" style={{ ...cardStyle, borderColor: "var(--cyan)" }}
+      aria-live="polite">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-sm font-semibold flex items-center gap-2" style={{ color: "var(--cyan)" }}>
+          <Loader2 className="w-4 h-4 animate-spin" />
+          {t("rc.run.title", { site: siteName(sites, loop.site_id) })}
+        </h2>
+        <button
+          onClick={stop}
+          disabled={busy || requested}
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded border text-xs disabled:opacity-40"
+          style={{ borderColor: "var(--red)", color: "var(--red)" }}
+        >
+          {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Square className="w-3.5 h-3.5" />}
+          {requested ? t("rc.run.stopping") : t("rc.run.stop")}
+        </button>
+      </div>
+      <dl className="text-xs grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div>
+          <dt style={{ color: "var(--text-muted)" }}>{t("rc.run.cycle")}</dt>
+          <dd className="font-mono text-sm" style={{ color: "var(--text-primary)" }}>
+            {loop.max_cycles ? `${loop.current_cycle} / ${loop.max_cycles}` : loop.current_cycle}
+          </dd>
+        </div>
+        <div>
+          <dt style={{ color: "var(--text-muted)" }}>{t("rc.run.phase")}</dt>
+          <dd className="text-sm" style={{ color: "var(--text-primary)" }}>
+            {pk ? t(pk) : t("rc.phase.starting")}
+            {phaseElapsed !== null && (
+              <span className="ml-1 font-mono text-xs" style={{ color: "var(--text-muted)" }}>
+                ({formatDuration(phaseElapsed)})
+              </span>
+            )}
+          </dd>
+        </div>
+        <div>
+          <dt style={{ color: "var(--text-muted)" }}>{t("rc.run.elapsed")}</dt>
+          <dd className="font-mono text-sm" style={{ color: "var(--text-primary)" }}>
+            {elapsed === null ? "-" : formatDuration(elapsed)}
+          </dd>
+        </div>
+        <div>
+          <dt style={{ color: "var(--text-muted)" }}>{t("rc.run.remaining")}</dt>
+          <dd className="font-mono text-sm" style={{ color: "var(--text-primary)" }}>
+            {remaining === null ? "-" : formatDuration(remaining)}
+          </dd>
+        </div>
+      </dl>
+      <p className="text-xs" style={{ color: "var(--text-muted)" }}>{t("rc.run.serverSide")}</p>
+      {requested && <Notice kind="info">{t("rc.run.stopRequested")}</Notice>}
+      {err && <Notice kind="error">{err}</Notice>}
+      <div>
+        <h3 className="text-xs font-semibold mb-1" style={{ color: "var(--text-secondary)" }}>
+          {lastDone ? t("rc.run.lastCounts", { n: lastDone.cycle }) : t("rc.run.noCountsYet")}
+        </h3>
+        {lastDone && <CountsTable cycle={lastDone} detectedMacs={new Set()} />}
+      </div>
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 終わったループ（止まった理由・検出した AP・周回ごとの詳細）
+// ---------------------------------------------------------------------------
+
+function StopReason({ loop }: { loop: LoopDetail }) {
+  const { t } = useI18n();
+  const key = stopKey(loop.stop_code);
+  const d = loop.stop_detail ?? {};
+  const color = statusColor(loop.status);
+  return (
+    <div className="space-y-2">
+      <p className="text-sm" style={{ color }} role={loop.status === "detected" ? "alert" : undefined}>
+        {key ? t(key) : (loop.stop_code ?? t("rc.status.unknown"))}
+      </p>
+      {(loop.stop_code === "boot_timeout" || loop.stop_code === "aps_not_ready") && Array.isArray(d.aps) && d.aps.length > 0 && (
+        <ul className="text-xs list-disc ml-5" style={{ color: "var(--yellow)" }}>
+          {d.aps.map((a) => (
+            <li key={a.ap_mac}>
+              {a.ap_name || a.ap_mac}: {t(bootReasonKey(a.reason))}
+              {a.resent ? ` ${t("rc.boot.resent")}` : ""}
+            </li>
+          ))}
+        </ul>
+      )}
+      {loop.stop_code === "restart_failed" && typeof d.http === "number" && (
+        <p className="text-xs" style={{ color: "var(--text-muted)" }}>HTTP {d.http}</p>
+      )}
+      {d.own_capture_running === true && <Notice kind="error">{t("rc.stop.ownCaptureRunning")}</Notice>}
+    </div>
+  );
+}
+
+function DetectedList({ loop }: { loop: LoopDetail }) {
+  const { t } = useI18n();
+  const { timezone } = useTimezone();
+  if (loop.detected.length === 0) return null;
+  return (
+    <div className="border rounded p-3" style={{ borderColor: "var(--red)", backgroundColor: "rgba(255,80,80,0.06)" }}>
+      <h3 className="text-xs font-semibold mb-1" style={{ color: "var(--red)" }}>{t("rc.detected.title")}</h3>
+      <ul className="text-sm space-y-0.5" style={{ color: "var(--red)" }}>
+        {loop.detected.map((a) => (
+          <li key={a.ap_mac}>
+            <span className="font-semibold">{a.ap_name || a.ap_mac}</span>
+            <span className="ml-2 text-xs">
+              {t("rc.detected.detail", { ch: a.channel ?? "-", n: a.cycle })}
+              {a.at ? ` / ${toLocalString(a.at, timezone)}` : ""}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function CycleDetails({ loop }: { loop: LoopDetail }) {
+  const { t } = useI18n();
+  const { timezone } = useTimezone();
+  const detectedMacs = useMemo(() => new Set(loop.detected.map((a) => a.ap_mac)), [loop.detected]);
+  if (loop.cycles.length === 0) {
+    return <p className="text-xs" style={{ color: "var(--text-muted)" }}>{t("rc.cycles.empty")}</p>;
+  }
+  return (
+    <div className="space-y-2">
+      {[...loop.cycles].reverse().map((c) => {
+        const total = cycleSeconds(c);
+        const boot = bootSeconds(c);
+        const stoppedHere = c.files.length > 0 || c.status === "detected" || c.status === "failed";
+        return (
+          <details key={c.cycle} className="border rounded px-3 py-2" style={{ borderColor: "var(--chart-grid)" }}
+            open={stoppedHere}>
+            <summary className="text-xs cursor-pointer flex flex-wrap gap-x-4 gap-y-1" style={{ color: "var(--text-secondary)" }}>
+              <span className="font-semibold" style={{ color: "var(--text-primary)" }}>{t("rc.cycles.no", { n: c.cycle })}</span>
+              <span>{t(cycleStatusKey(c.status))}</span>
+              <span>{c.restart_sent_at ? toLocalString(c.restart_sent_at, timezone) : "-"}</span>
+              <span>{t("rc.cycles.boot")}: {boot === null ? "-" : formatDuration(boot)}</span>
+              <span>{t("rc.cycles.total")}: {total === null ? "-" : formatDuration(total)}</span>
+              {c.resent.length > 0 && <span style={{ color: "var(--yellow)" }}>{t("rc.cycles.resent", { n: c.resent.length })}</span>}
+            </summary>
+            <div className="mt-2 space-y-2">
+              <CountsTable cycle={c} detectedMacs={detectedMacs} />
+              {c.files.length > 0 && (
+                <div className="flex flex-wrap gap-3 text-xs">
+                  {c.files.map((f) => (
+                    <DownloadLink
+                      key={`${f.run_id}-${f.capture_id}`}
+                      href={getPcapFileUrl(f.run_id, f.capture_id)}
+                      download
+                      className="underline"
+                      style={{ color: "var(--cyan)" }}
+                    >
+                      {t("rc.cycles.file", { i: f.group + 1, n: f.ap_macs.length })}
+                    </DownloadLink>
+                  ))}
+                </div>
+              )}
+            </div>
+          </details>
+        );
+      })}
+    </div>
+  );
+}
+
+function FinishedView({ loop, sites }: { loop: LoopDetail; sites: SiteInfo[] }) {
+  const { t } = useI18n();
+  const { timezone } = useTimezone();
+  return (
+    <section className="border rounded-lg p-4 space-y-3"
+      style={{ ...cardStyle, borderColor: loop.status === "detected" ? "var(--red)" : "var(--border-cyan)" }}>
+      <div className="flex flex-wrap items-center gap-3">
+        <h2 className="text-sm font-semibold" style={{ color: "var(--cyan)" }}>
+          {t("rc.done.title", { site: siteName(sites, loop.site_id) })}
+        </h2>
+        <StatusBadge status={loop.status} />
+        <span className="text-xs" style={{ color: "var(--text-muted)" }}>
+          {loop.started_at ? toLocalString(loop.started_at, timezone) : "-"}
+          {" → "}
+          {loop.finished_at ? toLocalString(loop.finished_at, timezone) : "-"}
+          {" / "}
+          {t("rc.done.cycles", { n: loop.cycles_done })}
+        </span>
+      </div>
+      <StopReason loop={loop} />
+      <DetectedList loop={loop} />
+      <CycleDetails loop={loop} />
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 履歴
+// ---------------------------------------------------------------------------
+
+function LoopHistory({
+  loops, sites, selectedId, onSelect, onDeleted,
+}: {
+  loops: LoopSummary[];
+  sites: SiteInfo[];
+  selectedId: string | null;
+  onSelect: (id: string) => void;
+  onDeleted: (id: string) => void;
+}) {
+  const { t } = useI18n();
+  const { timezone } = useTimezone();
+  const [err, setErr] = useState<string | null>(null);
+
+  const remove = async (id: string) => {
+    setErr(null);
+    try {
+      await deleteLoop(id);
+      onDeleted(id);
+    } catch (e) {
+      setErr(loopErrorText(e, t));
+    }
+  };
+
+  return (
+    <section className="border rounded-lg p-4" style={cardStyle}>
+      <h2 className="text-sm font-semibold mb-2" style={{ color: "var(--cyan)" }}>{t("rc.history.title")}</h2>
+      {loops.length === 0 ? (
+        <p className="text-xs" style={{ color: "var(--text-muted)" }}>{t("rc.history.empty")}</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="text-xs w-full">
+            <thead>
+              <tr style={{ color: "var(--text-muted)" }}>
+                <th className="text-left px-2 py-1">{t("pcap.history.when")}</th>
+                <th className="text-left px-2 py-1">{t("pcap.site")}</th>
+                <th className="text-right px-2 py-1">{t("rc.history.cycles")}</th>
+                <th className="text-left px-2 py-1">{t("pcap.history.status")}</th>
+                <th className="text-left px-2 py-1">{t("rc.history.reason")}</th>
+                <th className="px-2 py-1" />
+              </tr>
+            </thead>
+            <tbody>
+              {loops.map((l) => {
+                const sk = stopKey(l.stop_code);
+                return (
+                  <tr
+                    key={l.loop_id}
+                    className="border-t"
+                    style={{
+                      borderColor: "var(--chart-grid)",
+                      backgroundColor: l.loop_id === selectedId ? "rgba(0,212,255,0.06)" : undefined,
+                    }}
+                  >
+                    <td className="px-2 py-1 font-mono">{l.created_at ? toLocalString(l.created_at, timezone) : "-"}</td>
+                    <td className="px-2 py-1">{siteName(sites, l.site_id)}</td>
+                    <td className="px-2 py-1 text-right">
+                      {isLoopActive(l.status) ? l.current_cycle : l.cycles_done}
+                      {l.max_cycles ? ` / ${l.max_cycles}` : ""}
+                    </td>
+                    <td className="px-2 py-1"><StatusBadge status={l.status} /></td>
+                    <td className="px-2 py-1" style={{ color: "var(--text-secondary)" }}>
+                      {isLoopActive(l.status) ? "" : sk ? t(sk) : (l.stop_code ?? "")}
+                    </td>
+                    <td className="px-2 py-1 text-right whitespace-nowrap">
+                      <button onClick={() => onSelect(l.loop_id)} className="mr-3" style={{ color: "var(--cyan)" }}>
+                        {t("pcap.history.show")}
+                      </button>
+                      {!isLoopActive(l.status) && (
+                        <button
+                          onClick={() => remove(l.loop_id)}
+                          aria-label={t("pcap.history.delete")}
+                          title={t("pcap.history.delete")}
+                          style={{ color: "var(--red)" }}
+                        >
+                          <Trash2 className="w-3.5 h-3.5 inline" />
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {err && <Notice kind="error">{err}</Notice>}
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// タブ本体
+// ---------------------------------------------------------------------------
+
+export default function RadioLoopTab({
+  sites, siteState, busySiteIds,
+}: {
+  sites: SiteInfo[];
+  siteState: SiteListState;
+  /** 単発キャプチャを実行中のサイト（同じサイトでは開始できない） */
+  busySiteIds: string[];
+}) {
+  const { data: listResp, mutate: mutateList } = useSWR("rc-loops", fetchLoops, { refreshInterval: 5000 });
+  const loops = useMemo(() => listResp?.items ?? [], [listResp]);
+  const running = loops.find((l) => isLoopActive(l.status)) ?? null;
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+
+  // 開き直したとき: 実行中のループがあればそれを、無ければ最新のループを表示する
+  useEffect(() => {
+    if (selectedId || loops.length === 0) return;
+    setSelectedId((running ?? loops[0]).loop_id);
+  }, [loops, running, selectedId]);
+
+  const { data: loop, mutate: mutateLoop } = useSWR(
+    selectedId ? ["rc-loop", selectedId] : null,
+    () => fetchLoop(selectedId as string),
+    { refreshInterval: (latest) => (latest && isLoopActive(latest.status) ? 3000 : 0) },
+  );
+
+  // 実行中 → 終了に変わったら一覧も更新する
+  const loopStatus = loop?.status;
+  useEffect(() => {
+    if (loopStatus && !isLoopActive(loopStatus)) void mutateList();
+  }, [loopStatus, mutateList]);
+
+  return (
+    <div className="space-y-4">
+      <LoopForm
+        sites={sites}
+        siteState={siteState}
+        running={running}
+        busySiteIds={busySiteIds}
+        onStarted={(id) => { setSelectedId(id); void mutateList(); }}
+      />
+      {loop && isLoopActive(loop.status) && (
+        <RunningView loop={loop} sites={sites} onCancelled={() => { void mutateLoop(); }} />
+      )}
+      {loop && !isLoopActive(loop.status) && <FinishedView loop={loop} sites={sites} />}
+      <LoopHistory
+        loops={loops}
+        sites={sites}
+        selectedId={selectedId}
+        onSelect={setSelectedId}
+        onDeleted={async (id) => {
+          try { await mutateList(); } catch { /* 次の自動更新で取り直す */ }
+          setSelectedId((cur) => (cur === id ? null : cur));
+        }}
+      />
+    </div>
+  );
+}

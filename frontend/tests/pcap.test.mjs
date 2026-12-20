@@ -66,9 +66,12 @@ test("X-Settings-Key を付ける API の一覧（pcap の書き込みと既存�
   assert.deepEqual([...SETTINGS_KEY_ENDPOINTS].sort(), [
     "DELETE /api/credentials/{id}",
     "DELETE /api/pcap/capture-token",
+    "DELETE /api/pcap/loops/{id}",
     "DELETE /api/pcap/runs/{id}",
     "POST /api/credentials",
     "POST /api/credentials/{id}/activate",
+    "POST /api/pcap/loops",
+    "POST /api/pcap/loops/{id}/cancel",
     "POST /api/pcap/runs",
     "POST /api/pcap/runs/{id}/cancel",
     "PUT /api/credentials/{id}",
@@ -79,7 +82,7 @@ test("X-Settings-Key を付ける API の一覧（pcap の書き込みと既存�
 test("lib/api.ts の書き込み経路が一覧と一致する（pcapWrite / credentialsRequest を通す）", () => {
   const src = readFileSync(new URL("../src/lib/api.ts", import.meta.url), "utf8");
   const pcapWrites = [...src.matchAll(/pcapWrite<[^>]*>\(\s*`?["`]?(\/api\/pcap\/[^"`,]+)["`]?,\s*"(\w+)"/g)]
-    .map((m) => `${m[2]} ${m[1].replace(/\$\{encodeURIComponent\(runId\)\}/g, "{id}")}`);
+    .map((m) => `${m[2]} ${m[1].replace(/\$\{encodeURIComponent\((?:runId|loopId)\)\}/g, "{id}")}`);
   const credWrites = [...src.matchAll(/credentialsRequest<[^>]*>\(\s*["`](\/api\/credentials[^"`]*)["`],\s*"(\w+)"/g)]
     .map((m) => `${m[2]} ${m[1].replace(/\$\{id\}/g, "{id}")}`);
   assert.deepEqual([...pcapWrites, ...credWrites].sort(), [...SETTINGS_KEY_ENDPOINTS].sort());

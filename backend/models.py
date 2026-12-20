@@ -262,6 +262,7 @@ class PcapRun(Base):
     estimate_seconds = Column(Integer, nullable=True)
     active_capture_id = Column(String, nullable=True)  # 実行中の Mist capture id（後始末用）
     token_source = Column(String, nullable=True)  # 起動時に使ったトークンの種類（capture / standard）
+    loop_id = Column(String, nullable=True, index=True)  # 再起動ループ検証の周回で取ったキャプチャなら、そのループ
     radios_json = Column(Text, nullable=True)  # グループ分けに使った無線の一覧
     criteria_json = Column(Text, nullable=True)  # 判定に使った条件
     created_at = Column(DateTime, default=func.now())
@@ -311,3 +312,51 @@ class PcapRadioCount(Base):
     listeners = Column(Text, nullable=True)  # JSON
     verdict = Column(String)
     verdict_reason = Column(Text, nullable=True)
+
+
+class PcapLoop(Base):
+    """再起動ループ検証（Radio Stuck Check）の 1 回の実行。"""
+    __tablename__ = "pcap_loops"
+
+    id = Column(String, primary_key=True)  # uuid hex
+    site_id = Column(String, index=True)
+    credential_id = Column(Integer, nullable=True)
+    token_source = Column(String, nullable=True)  # capture / standard
+    #: queued/running/completed（上限に到達・検出なし）/detected/failed/cancelled/interrupted
+    status = Column(String, index=True)
+    stop_code = Column(String, nullable=True)  # 停止理由のコード（画面で ja/en の文にする）
+    stop_detail = Column(Text, nullable=True)  # JSON（AP や HTTP ステータスなど）
+    phase = Column(String, nullable=True)  # restarting/booting/settling/capturing/recapturing
+    phase_started_at = Column(DateTime, nullable=True)
+    max_hours = Column(Integer)
+    max_cycles = Column(Integer, nullable=True)  # null = 無制限
+    cycles_done = Column(Integer, default=0)
+    current_cycle = Column(Integer, default=0)
+    ap_count = Column(Integer, default=0)
+    detected_json = Column(Text, nullable=True)  # JSON（検出した AP と周回・時刻・チャネル）
+    created_at = Column(DateTime, default=func.now())
+    started_at = Column(DateTime, nullable=True)
+    deadline_at = Column(DateTime, nullable=True)
+    finished_at = Column(DateTime, nullable=True)
+
+
+class PcapLoopCycle(Base):
+    """再起動ループ検証の 1 周。"""
+    __tablename__ = "pcap_loop_cycles"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    loop_id = Column(String, index=True)
+    cycle_no = Column(Integer)
+    #: running/passed/detected/failed/cancelled/interrupted
+    status = Column(String)
+    restart_sent_at = Column(DateTime, nullable=True)
+    all_up_at = Column(DateTime, nullable=True)
+    capture_started_at = Column(DateTime, nullable=True)
+    capture_ended_at = Column(DateTime, nullable=True)
+    finished_at = Column(DateTime, nullable=True)
+    resent_ap_macs = Column(Text, nullable=True)  # JSON（restart を再送した AP）
+    pcap_run_id = Column(String, nullable=True)  # この周回のキャプチャ（pcap_runs）
+    counts_json = Column(Text, nullable=True)  # JSON {ap_mac: {ap_name, channel, count, recaptured, recapture_count}}
+    recaptures_json = Column(Text, nullable=True)  # JSON [{ap_mac, run_id, count}]
+    files_kept = Column(Integer, default=0)  # 1 = pcapng を残した（停止した周回）
+    error = Column(Text, nullable=True)

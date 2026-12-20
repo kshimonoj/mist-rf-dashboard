@@ -12,7 +12,7 @@ import { ja } from "../src/lib/i18n/ja.ts";
 test("デスティネーションは 9 つで、順序が固定", () => {
   assert.deepEqual(
     NAV_ITEMS.map((x) => x.id),
-    ["overview", "floormap", "insights", "history", "hangap", "floorpeak", "rrm", "pcap", "report"],
+    ["overview", "floormap", "insights", "history", "hangap", "floorpeak", "rrm", "radiocheck", "report"],
   );
   assert.equal(new Set(NAV_ITEMS.map((x) => x.href)).size, 9);
 });
@@ -68,9 +68,11 @@ test("F2: タブ解決は左ナビの無効判定と一致する", () => {
   }
 });
 
-test("Packet Capture は /pcap で、マスク中も選べる", () => {
-  const item = NAV_ITEMS.find((x) => x.id === "pcap");
-  assert.equal(item.href, "/pcap");
+test("Radio Stuck Check（旧 Packet Capture）は /radio-check で、マスク中も選べる", () => {
+  const item = NAV_ITEMS.find((x) => x.id === "radiocheck");
+  assert.equal(item.href, "/radio-check");
+  assert.equal(item.labelKey, "nav.radioCheck");
   assert.equal(isNavItemEnabled(item, true), true);
-  assert.equal(activeNavId("/pcap", "overview"), "pcap");
+  assert.equal(activeNavId("/radio-check", "overview"), "radiocheck");
+  assert.equal(NAV_ITEMS.find((x) => x.id === "pcap"), undefined);
 });

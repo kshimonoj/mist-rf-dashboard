@@ -55,11 +55,16 @@ class GroupState:
     error: Optional[str] = None
     #: キャンセルで待ちを打ち切った（計測窓が短いので集計しない）
     truncated: bool = False
+    #: num_packets の上限に全 AP が達し、Mist 側でキャプチャが自然に終わった（早期終了）
+    ended_naturally: bool = False
+    #: 起動から停止（または自然終了）を確かめるまでの秒数
+    capture_seconds: Optional[float] = None
 
 
-def capture_body(group: Group) -> dict[str, Any]:
+def capture_body(group: Group, num_packets: int = 0) -> dict[str, Any]:
+    """num_packets は AP ごとの上限（0 = 上限なし）。全 AP が上限に達すると Mist 側で自然に終わる。"""
     return {
-        "type": "radiotap", "band": "5", "num_packets": 0,
+        "type": "radiotap", "band": "5", "num_packets": int(num_packets),
         "duration": CAPTURE_DURATION, "format": "pcap",
         "aps": {mac: {"band": "5"} for mac in group.ap_macs},
     }
@@ -77,6 +82,11 @@ class CaptureRunner:
         sleep: Callable[[float], None] = time.sleep,
         url_wait_seconds: float = URL_WAIT_SECONDS,
         url_poll_seconds: float = URL_POLL_SECONDS,
+        num_packets: int = 0,
+        early_end_poll_seconds: Optional[float] = None,
+        wait: Optional[Callable[[float], bool]] = None,
+        clock: Callable[[], float] = time.monotonic,
+        empty_is_zero: bool = False,
     ):
         self.api = api
         self.run_id = run_id
@@ -88,11 +98,23 @@ class CaptureRunner:
         self.url_wait_seconds = url_wait_seconds
         self.url_poll_seconds = url_poll_seconds
         self.cancel_event = threading.Event()
+        self.num_packets = num_packets
+        #: 指定すると、この間隔で GET して自然終了を待つ（seconds が上限）。None なら seconds 待つだけ
+        self.early_end_poll_seconds = early_end_poll_seconds
+        #: 待ち（キャンセルされたら True）。テストで時間を進めるために差し替える
+        self._wait = wait
+        self.clock = clock
+        #: 0 件のキャプチャ（空のファイル、または一覧の num_packets が 0 で URL が出ない）を「0 件」として数える。
+        #: 再起動ループの再キャプチャ（1 台だけ）では、5GHz が止まった AP がまさにこの形になる
+        self.empty_is_zero = empty_is_zero
         self.states = [GroupState(g) for g in groups]
         self._done_lock = threading.Lock()
         self._done = 0
 
     # ------------------------------------------------------------------
+    def wait(self, seconds: float) -> bool:
+        return (self._wait or self.cancel_event.wait)(seconds)
+
     def cancel(self) -> None:
         self.cancel_event.set()
 
@@ -132,7 +154,7 @@ class CaptureRunner:
         uncertain = False
         post_wall = time.time()
         try:
-            r = self.api.capture_start(self.site_id, capture_body(g))
+            r = self.api.capture_start(self.site_id, capture_body(g, self.num_packets))
             if r.code == 200 and isinstance(r.body, dict) and r.body.get("id"):
                 started = True
                 st.capture_id = str(r.body.get("id") or "") or None
@@ -142,7 +164,9 @@ class CaptureRunner:
                 store.update_run(self.run_id, active_capture_id=st.capture_id)
                 store.update_group(self.run_id, g.index, capture_id=st.capture_id,
                                    invalid_aps=store.dumps(inv))
-                st.truncated = self.cancel_event.wait(self.seconds)
+                t0 = self.clock()
+                st.truncated = self._wait_capture(st)
+                st.capture_seconds = round(self.clock() - t0, 1)
             elif r.code == 400 and "already in progress" in str(r.body).lower():
                 raise Abort(ABORT_BUSY)
             elif r.code == 403:
@@ -160,6 +184,27 @@ class CaptureRunner:
             raise
         finally:
             self._stop_if_ours(st, started, uncertain, post_wall)
+
+    def _wait_capture(self, st: GroupState) -> bool:
+        """キャプチャ中の待ち。キャンセルされたら True。
+
+        early_end_poll_seconds があれば GET で状態を見て、自分のキャプチャが止まっていたら（全 AP が
+        num_packets に達した自然終了）待たずに返す。上限は seconds。
+        """
+        poll = self.early_end_poll_seconds
+        if not poll:
+            return self.wait(self.seconds)
+        start = self.clock()
+        while True:
+            left = self.seconds - (self.clock() - start)
+            if left <= 0:
+                return False
+            if self.wait(min(poll, left)):
+                return True
+            s = self.api.capture_status(self.site_id)
+            if s.code == 200 and (not is_running(s.body) or str(s.body.get("id") or "") != (st.capture_id or "")):
+                st.ended_naturally = True
+                return False
 
     def _stop_if_ours(self, st: GroupState, started: bool, uncertain: bool, post_wall: float) -> None:
         """自分のキャプチャを止め、GET で停止を確かめる。
@@ -224,19 +269,25 @@ class CaptureRunner:
         try:
             url = None
             entry: dict[str, Any] = {}
+            seen: Optional[dict[str, Any]] = None
             waited = 0.0
             while waited <= self.url_wait_seconds:
                 r = self.api.list_pcaps(self.site_id)
                 if r.code == 200 and isinstance(r.body, dict):
                     for e in r.body.get("results") or []:
-                        if e.get("id") == st.capture_id and e.get("pcap_url"):
-                            url, entry = e["pcap_url"], e
+                        if e.get("id") == st.capture_id:
+                            seen = e
+                            if e.get("pcap_url"):
+                                url, entry = e["pcap_url"], e
                             break
                 if url:
                     break
                 self.sleep(self.url_poll_seconds)
                 waited += self.url_poll_seconds
             if not url:
+                if self.empty_is_zero and seen is not None and _is_zero(seen.get("num_packets")):
+                    self._record_zero(st, seen)
+                    return
                 raise RuntimeError("pcap_url did not appear in time")
             listed = {norm_mac(str(m)) for m in (entry.get("aps") or [])}
             st.accepted = (listed & set(g.ap_macs)) if st.invalid_count else set(g.ap_macs)
@@ -247,7 +298,7 @@ class CaptureRunner:
             counts = analysis.count_group(parse_file(path, pstats), g.radios)
             if pstats.errors:
                 raise RuntimeError(f"pcapng parse error: {pstats.errors[0]}")
-            if pstats.packets == 0:
+            if pstats.packets == 0 and not self.empty_is_zero:
                 # 空のファイルを計測済みにすると、聞き手として他グループの dead 判定を誤らせる
                 raise RuntimeError("capture file contains no packets")
             st.counts = counts
@@ -265,6 +316,16 @@ class CaptureRunner:
             store.update_group(self.run_id, g.index, status="not_measured", error=st.error)
         finally:
             self._mark_done()
+
+    def _record_zero(self, st: GroupState, entry: dict[str, Any]) -> None:
+        """一覧に num_packets=0 で載り、ファイルが出ないキャプチャを 0 件として記録する（empty_is_zero のとき）。"""
+        g = st.group
+        listed = {norm_mac(str(m)) for m in (entry.get("aps") or [])}
+        st.accepted = (listed & set(g.ap_macs)) if st.invalid_count else set(g.ap_macs)
+        st.counts = analysis.count_group([], g.radios)
+        st.changed = self._changed_radios(g)
+        store.update_group(self.run_id, g.index, status="done", num_packets=0,
+                           accepted_ap_macs=store.dumps(sorted(st.accepted)), unattributed=store.dumps({}))
 
     def _changed_radios(self, g: Group) -> set[str]:
         r = self.api.ap_stats(self.site_id)
@@ -333,6 +394,13 @@ class CaptureRunner:
         # active_capture_id は _stop_if_ours が停止を確かめたときだけ消す（ここでは触らない）
         store.update_run(self.run_id, status=status, abort_reason=reason, finished_at=store.now_utc())
         return rows
+
+
+def _is_zero(v: Any) -> bool:
+    try:
+        return float(v) == 0
+    except (TypeError, ValueError):
+        return False
 
 
 def cleanup_interrupted(api_factory: Callable[[Any], Optional[MistCaptureApi]]) -> int:

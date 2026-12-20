@@ -1,7 +1,11 @@
 "use client";
 
 /**
- * 5GHz パケットキャプチャ（42番のバックエンド /api/pcap の画面）。
+ * Radio Stuck Check（47番で Packet Capture から改名。バックエンドは /api/pcap のまま）。
+ *
+ * タブは 2 つ:
+ * - 単発キャプチャ（42〜46番）: 以下の要件1・要件2
+ * - 再起動ループ検証（47番）: app/components/RadioLoopTab.tsx
  *
  * - 要件1: サイトの全 AP にキャプチャを打ち、AP（無線）ごとの件数と判定を出す
  * - 要件2: 過去 24 時間から 1 時間単位で選んだ時間帯に 5GHz の端末が「ずっとゼロ」だった AP を候補に出し、
@@ -17,7 +21,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import DataTable, { DataTableColumn } from "@/app/components/DataTable";
 import DownloadLink from "@/app/components/DownloadLink";
-import Dropdown from "@/app/components/Dropdown";
+import SiteDropdown, { SiteListState } from "@/app/components/SiteDropdown";
+import RadioLoopTab from "@/app/components/RadioLoopTab";
 import SiteListError from "@/app/components/SiteListError";
 import { useI18n } from "@/app/i18n";
 import { useMask, useTimezone } from "@/app/providers";
@@ -30,6 +35,7 @@ import {
   fetchPcapCaptureToken,
   fetchPcapResult,
   fetchPcapRun,
+  fetchLoopsStatus,
   fetchPcapRuns,
   fetchSites,
   getPcapFileUrl,
@@ -52,6 +58,7 @@ import {
   reasonText,
   verdictStyle,
 } from "@/lib/pcap";
+import { isAlertStop, LOOP_ACK_EVENT, LOOP_ACK_STORAGE_KEY } from "@/lib/radioLoop";
 import { getSettingsKey, SETTINGS_KEY_EVENT } from "@/lib/settingsKey";
 import { toLocalDateTimeShort, toLocalString } from "@/lib/time";
 
@@ -79,6 +86,7 @@ const BREAKDOWN_ORDER = [
 /** API のエラーを、何が足りないかが分かる言葉にする */
 function errorText(e: unknown, t: TFn): string {
   if (e instanceof ApiError) {
+    if (e.code === "loop_running") return t("pcap.block.loopRunning");
     const key = authErrorKey(e.status);
     return key ? `${t(key)}（${e.message}）` : e.message;
   }
@@ -204,52 +212,6 @@ function CaptureTokenCard({ onChanged }: { onChanged: () => void }) {
       </div>
       {msg && <Notice kind={msg.kind}>{msg.text}</Notice>}
     </section>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// サイト選択（既存の Dropdown）
-// ---------------------------------------------------------------------------
-
-/** サイト一覧の状態（読み込み中・取得失敗・再読み込み）。取得できないときに空の枠だけを出さないため */
-interface SiteListState {
-  loading: boolean;
-  error: unknown;
-  retry: () => void;
-}
-
-function SiteDropdown({
-  sites, value, onChange, state,
-}: { sites: SiteInfo[]; value: string; onChange: (id: string) => void; state: SiteListState }) {
-  const { t } = useI18n();
-  const current = sites.find((s) => s.id === value);
-  return (
-    <Dropdown label={current ? current.name : t("pcap.selectSite")} align="left">
-      {(close) => (
-        <div className="py-1 max-h-80 overflow-y-auto min-w-[16rem]">
-          {sites.length === 0 && (
-            <div className="px-3 py-2 text-xs" style={{ color: "var(--text-muted)" }}>
-              {state.error ? (
-                <SiteListError error={state.error} alert={false} onRetry={() => { state.retry(); close(); }} />
-              ) : state.loading ? t("common.loading") : t("sites.empty")}
-            </div>
-          )}
-          {sites.map((s) => (
-            <button
-              key={s.id}
-              onClick={() => { onChange(s.id); close(); }}
-              className="w-full text-left px-3 py-1.5 text-xs hover:opacity-80"
-              style={{
-                color: "var(--text-primary)",
-                backgroundColor: s.id === value ? "rgba(0,212,255,0.08)" : undefined,
-              }}
-            >
-              {s.name} <span style={{ color: "var(--text-muted)" }}>({t("pcap.apCount", { n: s.ap_count })})</span>
-            </button>
-          ))}
-        </div>
-      )}
-    </Dropdown>
   );
 }
 
@@ -417,11 +379,13 @@ function CandidatePicker({
 // ---------------------------------------------------------------------------
 
 function RunForm({
-  sites, siteState, activeRun, onStarted,
+  sites, siteState, activeRun, loopSiteId, onStarted,
 }: {
   sites: SiteInfo[];
   siteState: SiteListState;
   activeRun: PcapRunInfo | null;
+  /** 再起動ループ検証を実行中のサイト（同じサイトでは開始できない） */
+  loopSiteId: string | null;
   onStarted: (runId: string) => void;
 }) {
   const { t } = useI18n();
@@ -442,6 +406,7 @@ function RunForm({
   const blockers: string[] = [];
   if (!keyPresent) blockers.push(t("pcap.block.noKey"));
   if (activeRun) blockers.push(t("pcap.block.running"));
+  if (siteId && loopSiteId === siteId) blockers.push(t("pcap.block.loopRunning"));
   if (!siteId) blockers.push(t("pcap.block.noSite"));
   if (!secondsOk) blockers.push(t("pcap.block.seconds", { min: SECONDS_MIN, max: SECONDS_MAX }));
   if (mode === "zero" && selected.length === 0) blockers.push(t("pcap.block.noAps"));
@@ -860,15 +825,14 @@ function RunHistory({
 // ページ
 // ---------------------------------------------------------------------------
 
-export default function PcapPage() {
-  const { t } = useI18n();
-  const { masked } = useMask();
-  const { data: sites, error: sitesError, isLoading: sitesLoading, mutate: mutateSites } =
-    useSWR<SiteInfo[]>("sites", fetchSites);
-  const siteState: SiteListState = {
-    loading: sitesLoading, error: sitesError, retry: () => { void mutateSites(); },
-  };
-  const { data: token, mutate: mutateToken } = useSWR("pcap-capture-token", fetchPcapCaptureToken);
+function SingleCaptureTab({
+  sites, siteState, loopSiteId,
+}: {
+  sites: SiteInfo[] | undefined;
+  siteState: SiteListState;
+  loopSiteId: string | null;
+}) {
+  const { mutate: mutateToken } = useSWR("pcap-capture-token", fetchPcapCaptureToken);
   const { data: runsResp, mutate: mutateRuns } = useSWR("pcap-runs", fetchPcapRuns, { refreshInterval: 5000 });
   const runs = useMemo(() => runsResp?.items ?? [], [runsResp]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -901,18 +865,13 @@ export default function PcapPage() {
 
   return (
     <div className="space-y-4">
-      <header>
-        <h1 className="text-lg font-semibold" style={{ color: "var(--text-primary)" }}>Packet Capture</h1>
-        <p className="text-xs mt-1" style={{ color: "var(--text-secondary)" }}>{t("pcap.description")}</p>
-        {masked && <p className="text-xs mt-1" style={{ color: "var(--text-muted)" }}>{t("pcap.maskNote")}</p>}
-      </header>
-
       <CaptureTokenCard onChanged={() => mutateToken()} />
 
       <RunForm
         sites={sites ?? []}
         siteState={siteState}
         activeRun={activeRun}
+        loopSiteId={loopSiteId}
         onStarted={onStarted}
       />
 
@@ -930,6 +889,90 @@ export default function PcapPage() {
           setSelectedId((cur) => (cur === runId ? null : cur));
         }}
       />
+    </div>
+  );
+}
+
+type RadioTab = "single" | "loop";
+
+export default function RadioCheckPage() {
+  const { t } = useI18n();
+  const { masked } = useMask();
+  const { data: sites, error: sitesError, isLoading: sitesLoading, mutate: mutateSites } =
+    useSWR<SiteInfo[]>("sites", fetchSites);
+  const siteState: SiteListState = {
+    loading: sitesLoading, error: sitesError, retry: () => { void mutateSites(); },
+  };
+  // 左ナビの印と同じ取得（AppShell と SWR のキーを共有する）
+  const { data: loopStatus } = useSWR("rc-loops-status", fetchLoopsStatus, { refreshInterval: 10000 });
+  const { data: runsResp } = useSWR("pcap-runs", fetchPcapRuns, { refreshInterval: 5000 });
+  const busySiteIds = useMemo(
+    () => (runsResp?.items ?? []).filter((r) => isRunActive(r.status)).map((r) => r.site_id),
+    [runsResp],
+  );
+  const loopSiteId = loopStatus?.running?.site_id ?? null;
+
+  // 既定のタブ: 再起動ループ検証を実行中ならそちら（最初の 1 回だけ決める）
+  const [tab, setTab] = useState<RadioTab | null>(null);
+  useEffect(() => {
+    if (tab !== null || loopStatus === undefined) return;
+    setTab(loopStatus.running ? "loop" : "single");
+  }, [loopStatus, tab]);
+  const current: RadioTab = tab ?? "single";
+
+  // このページを開いたら、検出で止まったループの赤い印を消す（左ナビに知らせる）
+  const lastAlertId = loopStatus?.last && isAlertStop(loopStatus.last) ? loopStatus.last.loop_id : null;
+  useEffect(() => {
+    if (!lastAlertId) return;
+    try {
+      if (window.localStorage.getItem(LOOP_ACK_STORAGE_KEY) === lastAlertId) return;
+      window.localStorage.setItem(LOOP_ACK_STORAGE_KEY, lastAlertId);
+    } catch { /* localStorage が使えないときは印が残るだけ */ }
+    window.dispatchEvent(new Event(LOOP_ACK_EVENT));
+  }, [lastAlertId]);
+
+  const tabs: { id: RadioTab; label: string }[] = [
+    { id: "single", label: t("rc.tab.single") },
+    { id: "loop", label: t("rc.tab.loop") },
+  ];
+
+  return (
+    <div className="space-y-4">
+      <header>
+        <h1 className="text-lg font-semibold" style={{ color: "var(--text-primary)" }}>Radio Stuck Check</h1>
+        <p className="text-xs mt-1" style={{ color: "var(--text-secondary)" }}>{t("rc.description")}</p>
+        {masked && <p className="text-xs mt-1" style={{ color: "var(--text-muted)" }}>{t("pcap.maskNote")}</p>}
+      </header>
+
+      <div className="flex gap-1 border-b" style={{ borderColor: "var(--chart-grid)" }} role="tablist">
+        {tabs.map((x) => (
+          <button
+            key={x.id}
+            role="tab"
+            aria-selected={current === x.id}
+            onClick={() => setTab(x.id)}
+            className="px-4 py-2 text-sm -mb-px border-b-2 flex items-center gap-2"
+            style={current === x.id
+              ? { borderColor: "var(--cyan)", color: "var(--cyan)" }
+              : { borderColor: "transparent", color: "var(--text-secondary)" }}
+          >
+            {x.label}
+            {x.id === "loop" && loopStatus?.running && (
+              <span className="inline-block w-2 h-2 rounded-full animate-pulse" style={{ backgroundColor: "var(--cyan)" }}
+                aria-label={t("rc.nav.running")} />
+            )}
+          </button>
+        ))}
+      </div>
+
+      {current === "single" ? (
+        <>
+          <p className="text-xs" style={{ color: "var(--text-secondary)" }}>{t("pcap.description")}</p>
+          <SingleCaptureTab sites={sites} siteState={siteState} loopSiteId={loopSiteId} />
+        </>
+      ) : (
+        <RadioLoopTab sites={sites ?? []} siteState={siteState} busySiteIds={busySiteIds} />
+      )}
     </div>
   );
 }

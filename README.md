@@ -25,9 +25,10 @@ Wi-Fi issues across all sites.
 - **RRM**: count RRM / radar channel changes across sites, split them into RADAR / POST_RADAR / RRM,
   and show the metrics just before and just after each change
   (see [RRM / RADAR Channel-Change Analysis](#rrm--radar-channel-change-analysis))
-- **Packet Capture**: run a short 5GHz capture on a site's APs and highlight radios that captured
-  no frames at all — a sign that the 5GHz radio has stopped
-  (see [Packet Capture (5GHz radio check)](#packet-capture-5ghz-radio-check))
+- **Radio Stuck Check**: run a short 5GHz capture on a site's APs and highlight radios that captured
+  no frames at all — a sign that the 5GHz radio has stopped. A reboot loop test restarts the APs
+  over and over to reproduce a radio that stops after a reboot
+  (see [Radio Stuck Check (5GHz radio check)](#radio-stuck-check-5ghz-radio-check))
 
 ![Site Detail with SLE](docs/screenshots/02-site-detail.png)
 
@@ -720,13 +721,19 @@ results are never read back as input.
 | `RRM_RESULTS_MAX_FILES` | `50` | Number of result **sets** to keep (xlsx+csv+json = 1 set) |
 | `RRM_RESULTS_MAX_TOTAL_MB` | `500` | Total size cap for `data/rrm_results/` |
 
-## Packet Capture (5GHz radio check)
+## Radio Stuck Check (5GHz radio check)
 
-The **Packet Capture** page (`/pcap`) looks for one specific failure: the AP is online, but clients
-cannot connect because its **5GHz radio has stopped completely**. Such a radio captures no frames
-at all, and a reboot usually brings it back. The page runs a short 5GHz radiotap capture through
-the Mist API, counts frames per AP radio and frame type, and highlights the radios that captured
-nothing.
+The **Radio Stuck Check** page (`/radio-check`; the old `/pcap` address redirects here) looks for
+one specific failure: the AP is online, but clients cannot connect because its **5GHz radio has
+stopped completely**. Such a radio captures no frames at all, and a reboot usually brings it back.
+
+The page has two tabs:
+
+- **Single capture** — runs a short 5GHz radiotap capture through the Mist API once, counts frames
+  per AP radio and frame type, and highlights the radios that captured nothing. Most of this
+  section describes this tab.
+- **Reboot loop test** — restarts the site's APs again and again and captures after each restart,
+  to reproduce a radio that stops after a reboot. See [Reboot loop test](#reboot-loop-test).
 
 ### Requirements
 
@@ -736,8 +743,10 @@ nothing.
     (Helpdesk) on the page. The standard token is used all the time for polling and is stored in
     `data/mist.db`, so it is safer without write permission.
   - or make the environment's standard token a Helpdesk token. The capture token is optional;
-    when it is not set, the standard token is used. The capture token is used only to start, stop and check the capture;
-    listing and downloading the files and reading AP stats use the standard token.
+    when it is not set, the standard token is used. In a single capture, the capture token is used
+    only to start, stop and check the capture; listing and downloading the files and reading AP
+    stats use the standard token. The reboot loop test uses the capture token (or the standard
+    token if none) for all of its Mist calls, including restarts.
 - **`SETTINGS_SECRET` must be set** (see [Admin password (`SETTINGS_SECRET`)](#admin-password-settings_secret)).
   Without it, starting, cancelling and deleting runs, and registering or deleting the capture
   token, are refused.
@@ -794,6 +803,66 @@ the reason as it was stored (English).
   mask: it follows the `SETTINGS_SECRET` rules below.
 - A saved file can be analysed offline: `python -m pcap analyze <file.pcapng> --radios <radios.json>`
   (in `backend/`; `radios.json` lists the AP radios and their channels).
+
+### Reboot loop test
+
+**Purpose.** Some APs lose their 5GHz radio only after a reboot, and not after every reboot. The
+reboot loop test restarts the APs of one site repeatedly and checks after each restart whether
+every 5GHz radio is still sending and receiving, so that the failure can be reproduced and the
+affected AP identified.
+
+**Permissions.** Restarting needs a Mist token with **Helpdesk or higher** permission (the capture
+token, or the standard token if none). With a read-only (Observer) token, the restart is refused
+and the test stops at once with "Restarting requires Helpdesk or higher permission". Starting,
+force-stopping and deleting a test need the admin password (`SETTINGS_SECRET`).
+
+**One cycle**
+
+1. Restart **all APs of the site at the same time**.
+2. Wait until every AP is connected again, its uptime has reset, and its 5GHz radio has a channel
+   (checked every 20 seconds). Then wait **120 seconds** more.
+3. Capture 5GHz on all APs: at most **10 seconds**, 10 packets per AP. If Mist ends the capture
+   by itself earlier, the test moves on.
+4. An AP with **0 packets** is captured again **alone for 30 seconds**. If it is still 0, the test
+   stops and the AP is shown in red.
+5. A cycle with no such AP passes. Its pcapng files are deleted; only the counts are kept.
+
+**Stop conditions**
+
+| Result | When |
+|---|---|
+| Detected (red) | an AP still has 0 packets after the 30-second recapture |
+| Completed (nothing detected) | the time limit or the max cycles was reached |
+| Failed | before restarting, an AP is not connected or has no usable 5GHz radio (**nothing is restarted**); not all APs came back within **15 minutes**; restart or capture refused (403); someone else's capture was running; the AP stats or the capture result could not be read |
+| Force stopped | the **Force stop** button was pressed (works in every phase) |
+| Interrupted | the dashboard backend restarted during the test (it does not resume) |
+
+If an AP is still connected but its uptime has not reset 3 minutes after the restart, the restart
+is sent to that AP **once more**. If it still does not come back by 15 minutes, the test stops.
+The pcapng files of the cycle that stopped are kept (7 days / 2 GB, as above) and can be
+downloaded from the cycle details while the demo mask is off.
+
+**Limits**
+
+- The time limit is **24 hours by default** (1 hour – 7 days). The max cycle count is optional.
+- Only **one** reboot loop test runs at a time, and a site running a single capture or a reboot
+  loop test does not accept the other.
+- Mist allows 5,000 API calls per hour per token. One cycle uses roughly
+  `APs + 20 + groups × 21` calls: about 43 for a 4-AP site (one group), and about 520 for a site
+  with 250 APs in 12 groups. With a 10-minute cycle, the 250-AP case stays near 3,100 calls an hour.
+  Keep in mind that the polling of this dashboard also uses its token.
+
+**The test runs on the server.** Closing the browser does not stop it; reopening the page shows
+the progress. While a test runs, the **Radio Stuck Check** item in the left navigation shows a dot;
+it turns red when a test stops because of a detection (or because APs did not come back), and the
+red dot is cleared when the page is opened.
+
+> **If this computer sleeps, the test is interrupted.** Run long tests on an always-on server
+> (such as Ubuntu).
+
+**Client impact.** **Every restart disconnects all clients of the site**, repeatedly, until the
+test ends. Run it only on a site where that is acceptable (for example a lab or a demo site). The
+start dialog asks you to confirm this with a checkbox.
 
 ## Data Persistence
 
@@ -922,6 +991,7 @@ The browser sends it as the `X-Settings-Key` header.
 |---|---|---|
 | Viewing pages | not needed | works |
 | Packet capture: start / cancel / delete a run | admin password required | **refused** |
+| Reboot loop test: start / force stop / delete | admin password required | **refused** |
 | Capture token: register / delete | admin password required | **refused** |
 | Environments: add / edit / delete / switch | admin password required | allowed |
 | Packet capture: download a pcapng file | admin password required | allowed |
@@ -1002,6 +1072,7 @@ endpoints in use:
 | `GET /sites/{site_id}/pcaps/capture` | Check whether a capture is running (Helpdesk or higher) |
 | `DELETE /sites/{site_id}/pcaps/capture` | Stop the running capture (Helpdesk or higher) |
 | `GET /sites/{site_id}/pcaps` | List captures and their download URLs |
+| `POST /sites/{site_id}/devices/{device_id}/restart` | Restart an AP (reboot loop test; Helpdesk or higher) |
 
 > All endpoints are called with `Authorization: Token <api_token>`. See the [official Mist API
 > reference](https://www.juniper.net/documentation/us/en/software/mist/api/http/api/introduction)

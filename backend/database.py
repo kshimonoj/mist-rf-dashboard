@@ -191,7 +191,7 @@ def migrate_db():
                 "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='pcap_runs'"
             ))
             if (result.scalar() or 0) > 0:
-                _add_columns(conn, "pcap_runs", [("token_source", "TEXT")])
+                _add_columns(conn, "pcap_runs", [("token_source", "TEXT"), ("loop_id", "TEXT")])
 
             # radio_config_changes: 旧スキーマ（audit_id列あり）なら DROP して再作成
             result = conn.execute(text(

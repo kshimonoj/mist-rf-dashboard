@@ -7,11 +7,12 @@ import {
   createContext, MouseEvent as ReactMouseEvent, ReactNode, useCallback, useContext, useEffect,
   useMemo, useRef, useState,
 } from "react";
-import { useSWRConfig } from "swr";
+import useSWR, { useSWRConfig } from "swr";
 import { useMask } from "@/app/providers";
 import { useI18n } from "@/app/i18n";
-import { FloorMapSaveRow } from "@/lib/api";
+import { fetchLoopsStatus, FloorMapSaveRow } from "@/lib/api";
 import { flag, registerM3e } from "@/lib/m3e";
+import { LOOP_ACK_EVENT, LOOP_ACK_STORAGE_KEY, NavBadge, navBadge } from "@/lib/radioLoop";
 import { createRebindingRef } from "@/lib/rebindListener";
 import {
   getSettingsKey, maskedSettingsKey, setSettingsKey, SETTINGS_KEY_EVENT,
@@ -302,6 +303,30 @@ function SidebarSettings({ compact, onExpand }: { compact: boolean; onExpand: ()
 
 // ── ナビ ───────────────────────────────────────────────────────────────────────
 
+/**
+ * Radio Stuck Check の印（47番）: 再起動ループ検証の実行中はシアン、検出で止まったら赤。
+ * 赤は Radio Stuck Check のページを開くと消える（ページ側が localStorage に「見た」印を付けてイベントを出す）。
+ */
+function useRadioLoopBadge(): NavBadge {
+  const { data } = useSWR("rc-loops-status", fetchLoopsStatus, {
+    refreshInterval: 15000, shouldRetryOnError: false,
+  });
+  const [acked, setAcked] = useState<string | null>(null);
+  useEffect(() => {
+    const read = () => {
+      try { setAcked(window.localStorage.getItem(LOOP_ACK_STORAGE_KEY)); } catch { setAcked(null); }
+    };
+    read();
+    window.addEventListener(LOOP_ACK_EVENT, read);
+    window.addEventListener("storage", read);
+    return () => {
+      window.removeEventListener(LOOP_ACK_EVENT, read);
+      window.removeEventListener("storage", read);
+    };
+  }, []);
+  return navBadge(data, acked);
+}
+
 function NavRail({
   compact, onNavigate,
 }: {
@@ -314,6 +339,7 @@ function NavRail({
   const router = useRouter();
   const { homeTab, setHomeTab } = useShell();
   const active = activeNavId(pathname, homeTab);
+  const radioBadge = useRadioLoopBadge();
 
   const go = (item: NavItem, e: ReactMouseEvent<HTMLElement>) => {
     // 新しいタブで開く操作（Ctrl/⌘/Shift/中クリック）はブラウザに任せる
@@ -336,6 +362,8 @@ function NavRail({
         const enabled = isNavItemEnabled(item, masked);
         const label = t(item.labelKey);
         const reason = !enabled && item.blockedReasonKey ? t(item.blockedReasonKey) : undefined;
+        const badge = item.id === "radiocheck" ? radioBadge : null;
+        const badgeText = badge === "alert" ? t("rc.nav.alert") : badge === "running" ? t("rc.nav.running") : undefined;
         return (
           <m3e-nav-item
             key={item.id}
@@ -343,15 +371,31 @@ function NavRail({
             selected={flag(active === item.id)}
             disabled-interactive={flag(!enabled)}
             aria-disabled={enabled ? undefined : "true"}
-            title={reason ?? (compact ? label : undefined)}
+            title={reason ?? (compact ? (badgeText ? `${label}: ${badgeText}` : label) : badgeText)}
             // m3e-nav-item は href があると自前でページ遷移する（microtask を挟んでから
             // defaultPrevented を見る）。バブリングの onClick では間に合わないので、
             // キャプチャ段階で止めてクライアント遷移（router.push）にする
             onClickCapture={(e) => go(item, e)}
             data-nav-id={item.id}
           >
-            <m3e-icon slot="icon" name={item.icon} />
+            {badge ? (
+              <span slot="icon" className="relative inline-flex">
+                <m3e-icon name={item.icon} />
+                <span
+                  className={`absolute -top-0.5 -right-1 w-2.5 h-2.5 rounded-full border${badge === "running" ? " animate-pulse" : ""}`}
+                  style={{
+                    backgroundColor: badge === "alert" ? "var(--red)" : "var(--cyan)",
+                    borderColor: "var(--bg-card)",
+                  }}
+                  data-nav-badge={badge}
+                  aria-hidden="true"
+                />
+              </span>
+            ) : (
+              <m3e-icon slot="icon" name={item.icon} />
+            )}
             {label}
+            {badgeText && <span className="sr-only">{badgeText}</span>}
           </m3e-nav-item>
         );
       })}

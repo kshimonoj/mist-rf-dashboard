@@ -1,0 +1,612 @@
+"""再起動ループ検証（Radio Stuck Check）。
+
+5GHz の無線が止まる故障（AP はオンラインだが 5GHz のキャプチャが 0 件。再起動で直るが再発する）を、
+対象サイトの AP の再起動を繰り返して再現させる。
+
+1 周:
+1. AP 統計（キャプチャ用トークン）で AP を確かめ、他の人のキャプチャが動いていないことを確かめる
+2. 全台に restart を送る（全台同時）
+3. 起動待ち（20 秒ごと）: 全台が connected・uptime が再起動後の値・5GHz の無線にチャネルが付く まで
+   - 3 分たっても uptime が戻らない（connected のまま）AP には restart を 1 回だけ再送
+   - 15 分で揃わなければ停止（起動しない AP）
+4. 120 秒待つ（DFS の待ち時間の見込み）
+5. キャプチャ（既存のグループ分け、num_packets=10、最大 10 秒。全 AP が 10 件で自然終了したら次へ）
+6. 0 件の AP は、その AP だけで 30 秒（num_packets=10）再キャプチャ。それでも 0 件なら停止（検出）
+7. 全台に記録があれば、pcapng を消して次の周回へ
+
+停止: 検出、起動しない AP、restart の失敗（403 など）、キャプチャの失敗、上限時間・最大周回数、
+強制停止、アプリの再起動（起動時に interrupted にする。自動で再開しない）。
+"""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+import uuid
+from datetime import timedelta
+from typing import Any, Callable, Optional
+
+from . import store
+from .grouping import Group, make_groups
+from .mist_api import DEVICE_ID_RE, MistCaptureApi, is_running
+from .radios import ROLE_TARGET, Radio, norm_mac, radios_from_ap_stats
+from .runner import ABORT_BUSY, ABORT_FORBIDDEN, CaptureRunner
+
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# 定数（B-03〜B-06 と早期終了の決定事項）
+# ---------------------------------------------------------------------------
+
+BOOT_POLL_SECONDS = 20
+RESEND_AFTER_SECONDS = 180
+BOOT_TIMEOUT_SECONDS = 900
+SETTLE_SECONDS = 120
+LOOP_NUM_PACKETS = 10
+CAPTURE_MAX_SECONDS = 10
+RECAPTURE_SECONDS = 30
+EARLY_END_POLL_SECONDS = 2
+#: uptime が「再起動からの経過秒 + この秒数」未満なら再起動済みとみなす（統計の遅れの分）
+UPTIME_SLACK_SECONDS = 60
+
+HOURS_DEFAULT = 24
+HOURS_MIN = 1
+HOURS_MAX = 24 * 7
+
+PHASE_RESTARTING = "restarting"
+PHASE_BOOTING = "booting"
+PHASE_SETTLING = "settling"
+PHASE_CAPTURING = "capturing"
+PHASE_RECAPTURING = "recapturing"
+#: この段階で強制停止したら「再起動は進行中のまま停止した」と表示する
+PHASES_REBOOT_IN_PROGRESS = frozenset({PHASE_RESTARTING, PHASE_BOOTING})
+
+STATUS_COMPLETED = "completed"  # 上限に到達（検出なし）
+STATUS_DETECTED = "detected"
+STATUS_FAILED = "failed"
+STATUS_CANCELLED = "cancelled"
+STATUS_INTERRUPTED = "interrupted"
+ACTIVE_STATUSES = ("queued", "running")
+
+STOP_DETECTED = "detected"
+STOP_BOOT_TIMEOUT = "boot_timeout"
+STOP_RESTART_FORBIDDEN = "restart_forbidden"
+STOP_RESTART_FAILED = "restart_failed"
+STOP_CAPTURE_BUSY = "capture_busy"
+STOP_CAPTURE_FORBIDDEN = "capture_forbidden"
+STOP_CAPTURE_FAILED = "capture_failed"
+STOP_STATS_FAILED = "stats_failed"
+STOP_NO_APS = "no_aps"
+STOP_APS_NOT_READY = "aps_not_ready"
+STOP_TIME_LIMIT = "time_limit"
+STOP_MAX_CYCLES = "max_cycles"
+STOP_CANCELLED = "cancelled"
+STOP_INTERRUPTED = "interrupted"
+STOP_UNEXPECTED = "unexpected"
+STOP_CODES = frozenset({
+    STOP_DETECTED, STOP_BOOT_TIMEOUT, STOP_RESTART_FORBIDDEN, STOP_RESTART_FAILED, STOP_CAPTURE_BUSY,
+    STOP_CAPTURE_FORBIDDEN, STOP_CAPTURE_FAILED, STOP_STATS_FAILED, STOP_NO_APS, STOP_APS_NOT_READY,
+    STOP_TIME_LIMIT,
+    STOP_MAX_CYCLES, STOP_CANCELLED, STOP_INTERRUPTED, STOP_UNEXPECTED,
+})
+
+
+class Stop(Exception):
+    def __init__(self, status: str, code: str, detail: Optional[dict[str, Any]] = None):
+        super().__init__(code)
+        self.status = status
+        self.code = code
+        self.detail = detail or {}
+
+
+# ---------------------------------------------------------------------------
+# 起動の判定（§0-2: status / uptime / radio_stat.band_5.channel）
+# ---------------------------------------------------------------------------
+
+
+def ap_boot_state(a: dict[str, Any], elapsed: float, pre_uptime: Optional[float]) -> dict[str, bool]:
+    """1 台の AP 統計から、接続済み・再起動済み・5GHz にチャネルが付いた かを返す。
+
+    - 接続済み: status == "connected"
+    - 再起動済み: uptime < 再起動からの経過秒 + 余裕、かつ 再起動前の uptime より小さい
+    - 5GHz: radio_stat.band_5 が無効でなく channel が付いている
+    """
+    connected = a.get("status") == "connected"
+    try:
+        up = float(a.get("uptime"))
+    except (TypeError, ValueError):
+        up = None
+    rebooted = (up is not None and up < elapsed + UPTIME_SLACK_SECONDS
+                and (pre_uptime is None or up < pre_uptime))
+    b5 = (a.get("radio_stat") or {}).get("band_5") or {}
+    channel = bool(b5) and not b5.get("disabled") and bool(b5.get("channel"))
+    return {"connected": connected, "rebooted": rebooted, "channel": channel}
+
+
+def _not_ready(aps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """再起動の前に揃っていない AP（接続していない・5GHz のチャネルが無い・id が UUID でない）。"""
+    out = []
+    for a in aps:
+        st = ap_boot_state(a, 0.0, None)
+        if not DEVICE_ID_RE.match(str(a.get("id") or "")):
+            reason = "invalid_id"  # 再起動の URL に入れられない（一部だけ再起動して止まらないよう、先に止める）
+        elif not st["connected"]:
+            reason = "not_connected"
+        elif not st["channel"]:
+            reason = "no_channel"
+        else:
+            continue
+        out.append({"ap_mac": norm_mac(a.get("mac")), "ap_name": a.get("name") or "", "reason": reason})
+    return out
+
+
+def _uptime(a: dict[str, Any]) -> Optional[float]:
+    try:
+        return float(a.get("uptime"))
+    except (TypeError, ValueError):
+        return None
+
+
+# ---------------------------------------------------------------------------
+# 実行
+# ---------------------------------------------------------------------------
+
+
+def update_loop(loop_id: str, **fields: Any) -> None:
+    from models import PcapLoop
+    db = store.session()
+    try:
+        row = db.query(PcapLoop).filter(PcapLoop.id == loop_id).first()
+        if row is None:
+            return
+        for k, v in fields.items():
+            setattr(row, k, v)
+        db.commit()
+    finally:
+        db.close()
+
+
+def update_cycle(cycle_id: int, **fields: Any) -> None:
+    from models import PcapLoopCycle
+    db = store.session()
+    try:
+        row = db.query(PcapLoopCycle).filter(PcapLoopCycle.id == cycle_id).first()
+        if row is None:
+            return
+        for k, v in fields.items():
+            setattr(row, k, v)
+        db.commit()
+    finally:
+        db.close()
+
+
+class LoopRunner:
+    def __init__(
+        self,
+        api: MistCaptureApi,
+        loop_id: str,
+        site_id: str,
+        max_hours: int,
+        max_cycles: Optional[int] = None,
+        credential_id: Optional[int] = None,
+        token_source: Optional[str] = None,
+        pcap_dir: Optional[str] = None,
+        wait: Optional[Callable[[float], bool]] = None,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+        url_wait_seconds: Optional[float] = None,
+        url_poll_seconds: Optional[float] = None,
+    ):
+        self.api = api
+        self.loop_id = loop_id
+        self.site_id = site_id
+        self.max_hours = max_hours
+        self.max_cycles = max_cycles
+        self.credential_id = credential_id
+        self.token_source = token_source
+        self.pcap_dir = pcap_dir or store.PCAP_DIR
+        self.cancel_event = threading.Event()
+        self._wait = wait
+        self.sleep = sleep
+        self.clock = clock
+        self.url_wait_seconds = url_wait_seconds
+        self.url_poll_seconds = url_poll_seconds
+        self._child_lock = threading.Lock()
+        self._child: Optional[CaptureRunner] = None
+        self.phase: Optional[str] = None
+        self.cycles_done = 0
+
+    # ------------------------------------------------------------------
+    def wait(self, seconds: float) -> bool:
+        """待つ。強制停止されたら True。"""
+        return (self._wait or self.cancel_event.wait)(seconds)
+
+    def cancel(self) -> None:
+        self.cancel_event.set()
+        with self._child_lock:
+            child = self._child
+        if child is not None:
+            child.cancel()
+
+    def _set_phase(self, phase: Optional[str]) -> None:
+        self.phase = phase
+        update_loop(self.loop_id, phase=phase, phase_started_at=store.now_utc() if phase else None)
+
+    def _check_cancel(self) -> None:
+        if self.cancel_event.is_set():
+            raise Stop(STATUS_CANCELLED, STOP_CANCELLED, {"phase": self.phase})
+
+    # ------------------------------------------------------------------
+    def _stats(self) -> list[dict[str, Any]]:
+        r = self.api.ap_stats_capture_token(self.site_id)
+        if r.code == 200 and isinstance(r.body, list):
+            return r.body
+        if r.code in (401, 403):
+            raise Stop(STATUS_FAILED, STOP_STATS_FAILED, {"http": r.code})
+        raise _TransientStats(r.code)
+
+    def _precheck_capture(self) -> None:
+        """再起動の前に、キャプチャを起動できる状態か確かめる（他の人のキャプチャ中なら再起動しない）。"""
+        s = self.api.capture_status(self.site_id)
+        if s.code == 403:
+            raise Stop(STATUS_FAILED, STOP_CAPTURE_FORBIDDEN, {"http": 403})
+        if s.code != 200:
+            raise Stop(STATUS_FAILED, STOP_CAPTURE_FAILED, {"http": s.code, "step": "precheck"})
+        if is_running(s.body):
+            raise Stop(STATUS_FAILED, STOP_CAPTURE_BUSY, {"step": "precheck"})
+
+    def _restart_all(self, aps: list[dict[str, Any]]) -> None:
+        for i, a in enumerate(aps):
+            self._check_cancel()
+            r = self.api.restart_device(self.site_id, str(a["id"]))
+            if r.code == 403:
+                raise Stop(STATUS_FAILED, STOP_RESTART_FORBIDDEN, {"http": 403, "sent": i})
+            if r.code != 200:
+                raise Stop(STATUS_FAILED, STOP_RESTART_FAILED,
+                           {"http": r.code, "sent": i, "ap_mac": norm_mac(a.get("mac")),
+                            "ap_name": a.get("name") or ""})
+
+    def _wait_boot(self, aps: list[dict[str, Any]], pre_uptime: dict[str, Optional[float]],
+                   t_restart: float, cycle_id: int) -> list[dict[str, Any]]:
+        """全台の起動を待つ。揃ったときの AP 統計を返す。"""
+        macs = [norm_mac(a.get("mac")) for a in aps]
+        ids = {norm_mac(a.get("mac")): str(a["id"]) for a in aps}
+        names = {norm_mac(a.get("mac")): a.get("name") or "" for a in aps}
+        resent_done = False
+        resent: list[str] = []
+        last: dict[str, dict[str, Any]] = {}
+        while True:
+            if self.wait(BOOT_POLL_SECONDS):
+                self._check_cancel()
+            elapsed = self.clock() - t_restart
+            try:
+                body = self._stats()
+                last = {norm_mac(a.get("mac")): a for a in body}
+            except _TransientStats as e:
+                logger.warning(f"radio-check: AP stats failed during boot wait (HTTP {e.code}); retrying")
+            states = {m: ap_boot_state(last.get(m) or {}, elapsed, pre_uptime.get(m)) for m in macs}
+            if last and all(all(s.values()) for s in states.values()):
+                return [last[m] for m in macs]
+            if not resent_done and elapsed >= RESEND_AFTER_SECONDS:
+                resent_done = True
+                for m in macs:
+                    s = states[m]
+                    # connected のまま uptime が戻らない = 再起動の命令が効いていない。1 回だけ再送する
+                    if s["connected"] and not s["rebooted"]:
+                        self._check_cancel()
+                        r = self.api.restart_device(self.site_id, ids[m])
+                        resent.append(m)
+                        if r.code != 200:
+                            logger.warning(f"radio-check: restart resend failed (HTTP {r.code})")
+                if resent:
+                    update_cycle(cycle_id, resent_ap_macs=store.dumps(resent))
+            if elapsed >= BOOT_TIMEOUT_SECONDS:
+                bad = []
+                for m in macs:
+                    s = states[m]
+                    if all(s.values()):
+                        continue
+                    reason = ("not_connected" if not s["connected"] else
+                              "not_rebooted" if not s["rebooted"] else "no_channel")
+                    bad.append({"ap_mac": m, "ap_name": names[m], "reason": reason, "resent": m in resent})
+                raise Stop(STATUS_FAILED, STOP_BOOT_TIMEOUT, {"aps": bad})
+
+    # ------------------------------------------------------------------
+    def _new_child_run(self, radios: list[Radio], groups: list[Group], seconds: int) -> str:
+        from models import PcapGroup, PcapRun
+        from .analysis import CRITERIA
+        rid = uuid.uuid4().hex
+        db = store.session()
+        try:
+            db.add(PcapRun(
+                id=rid, site_id=self.site_id, credential_id=self.credential_id,
+                requested_ap_macs=store.dumps(sorted({r.ap_mac for r in radios})),
+                seconds=seconds, status="queued", groups_total=len(groups), groups_done=0,
+                radios_json=store.dumps([x.to_dict() for x in radios]), criteria_json=store.dumps(CRITERIA),
+                created_at=store.now_utc(), token_source=self.token_source, loop_id=self.loop_id,
+            ))
+            for g in groups:
+                db.add(PcapGroup(run_id=rid, group_index=g.index, ap_macs=store.dumps(g.ap_macs), status="pending"))
+            db.commit()
+        finally:
+            db.close()
+        return rid
+
+    def _capture(self, radios: list[Radio], seconds: int,
+                 on_created: Optional[Callable[[str], None]] = None,
+                 ) -> tuple[str, dict[str, Optional[int]], CaptureRunner]:
+        """キャプチャを 1 回（グループごと）行い、AP ごとの 5GHz の件数を返す（未計測は None）。
+
+        on_created は run を作った直後に呼ぶ（途中で止まっても、取れた pcapng を周回にひも付けて残すため）。
+        """
+        groups = make_groups(radios)
+        rid = self._new_child_run(radios, groups, seconds)
+        if on_created is not None:
+            on_created(rid)
+        kw: dict[str, Any] = {}
+        if self.url_wait_seconds is not None:
+            kw["url_wait_seconds"] = self.url_wait_seconds
+        if self.url_poll_seconds is not None:
+            kw["url_poll_seconds"] = self.url_poll_seconds
+        child = CaptureRunner(self.api, rid, self.site_id, groups, seconds, pcap_dir=self.pcap_dir,
+                              sleep=self.sleep, num_packets=LOOP_NUM_PACKETS,
+                              early_end_poll_seconds=EARLY_END_POLL_SECONDS, wait=self._child_wait,
+                              clock=self.clock, empty_is_zero=True, **kw)
+        with self._child_lock:
+            self._child = child
+        try:
+            if self.cancel_event.is_set():
+                child.cancel()
+            rows = child.run()
+        finally:
+            with self._child_lock:
+                self._child = None
+        run = _run_row(rid)
+        status, reason = run.get("status"), run.get("abort_reason")
+        if status == "cancelled" or self.cancel_event.is_set():
+            raise Stop(STATUS_CANCELLED, STOP_CANCELLED, {"phase": self.phase})
+        if status == "failed":
+            if reason == ABORT_BUSY:
+                raise Stop(STATUS_FAILED, STOP_CAPTURE_BUSY, {"run_id": rid})
+            if reason == ABORT_FORBIDDEN:
+                raise Stop(STATUS_FAILED, STOP_CAPTURE_FORBIDDEN, {"http": 403, "run_id": rid})
+            raise Stop(STATUS_FAILED, STOP_CAPTURE_FAILED, {"run_id": rid, "reason": reason})
+        counts: dict[str, Optional[int]] = {}
+        for r in rows:
+            if r["role"] != ROLE_TARGET:
+                continue
+            m = r["ap_mac"]
+            if r["verdict"] == "not_measured":
+                counts[m] = None
+            elif counts.get(m, 0) is not None:
+                counts[m] = (counts.get(m) or 0) + int(r["total"] or 0)
+        return rid, counts, child
+
+    def _child_wait(self, seconds: float) -> bool:
+        return self.wait(seconds)
+
+    # ------------------------------------------------------------------
+    def cycle(self, n: int) -> None:
+        from models import PcapLoopCycle
+        db = store.session()
+        try:
+            row = PcapLoopCycle(loop_id=self.loop_id, cycle_no=n, status="running")
+            db.add(row)
+            db.commit()
+            cycle_id = row.id
+        finally:
+            db.close()
+        update_loop(self.loop_id, current_cycle=n)
+        run_ids: list[str] = []
+        try:
+            self._check_cancel()
+            try:
+                pre = self._stats()
+            except _TransientStats as e:
+                raise Stop(STATUS_FAILED, STOP_STATS_FAILED, {"http": e.code})
+            aps = [a for a in pre if a.get("id") and norm_mac(a.get("mac"))]
+            aps.sort(key=lambda a: norm_mac(a.get("mac")))
+            if not aps:
+                raise Stop(STATUS_FAILED, STOP_NO_APS, {})
+            update_loop(self.loop_id, ap_count=len(aps))
+            # 再起動の前に全台が揃っているか確かめる。オフラインや 5GHz が無効の AP があると、起動待ちは
+            # 必ず時間切れになる（全台を再起動するだけで 1 周も進まない）ので、再起動せずに止める
+            # DFS のチャネル変更などで一瞬チャネルが空になることがあるので、揃わなければ 1 回だけ取り直す
+            not_ready = _not_ready(aps)
+            if not_ready:
+                if self.wait(BOOT_POLL_SECONDS):
+                    self._check_cancel()
+                try:
+                    pre = self._stats()
+                except _TransientStats as e:
+                    raise Stop(STATUS_FAILED, STOP_STATS_FAILED, {"http": e.code})
+                aps = [a for a in pre if a.get("id") and norm_mac(a.get("mac"))]
+                aps.sort(key=lambda a: norm_mac(a.get("mac")))
+                if not aps:
+                    raise Stop(STATUS_FAILED, STOP_NO_APS, {})
+                update_loop(self.loop_id, ap_count=len(aps))
+                not_ready = _not_ready(aps)
+            if not_ready:
+                raise Stop(STATUS_FAILED, STOP_APS_NOT_READY, {"aps": not_ready})
+            self._precheck_capture()
+            pre_uptime = {norm_mac(a.get("mac")): _uptime(a) for a in aps}
+
+            self._set_phase(PHASE_RESTARTING)
+            t_restart = self.clock()
+            update_cycle(cycle_id, restart_sent_at=store.now_utc())
+            self._restart_all(aps)
+
+            self._set_phase(PHASE_BOOTING)
+            up = self._wait_boot(aps, pre_uptime, t_restart, cycle_id)
+            update_cycle(cycle_id, all_up_at=store.now_utc())
+
+            self._set_phase(PHASE_SETTLING)
+            if self.wait(SETTLE_SECONDS):
+                self._check_cancel()
+
+            self._set_phase(PHASE_CAPTURING)
+            update_cycle(cycle_id, capture_started_at=store.now_utc())
+            macs = {norm_mac(a.get("mac")) for a in aps}
+            radios = radios_from_ap_stats(up, macs)
+            names = {r.ap_mac: r.ap_name for r in radios}
+            channels = {r.ap_mac: r.channel for r in radios if r.role == ROLE_TARGET}
+            def _main_created(r: str) -> None:
+                run_ids.append(r)
+                update_cycle(cycle_id, pcap_run_id=r)
+            rid, counts, _child = self._capture(radios, CAPTURE_MAX_SECONDS, on_created=_main_created)
+            target_macs = sorted(channels)
+            missing = [m for m in target_macs if counts.get(m, None) is None]
+            result = {m: {"ap_name": names.get(m, ""), "channel": channels.get(m),
+                          "count": counts.get(m), "recaptured": False, "recapture_count": None}
+                      for m in target_macs}
+            update_cycle(cycle_id, counts_json=store.dumps(result))
+            if missing:
+                raise Stop(STATUS_FAILED, STOP_CAPTURE_FAILED, {"run_id": rid, "ap_macs": missing})
+
+            zero = [m for m in target_macs if counts.get(m) == 0]
+            recaps: list[dict[str, Any]] = []
+            detected: list[dict[str, Any]] = []
+            if zero:
+                self._set_phase(PHASE_RECAPTURING)
+            for m in zero:
+                self._check_cancel()
+                ap_radios = [r for r in radios if r.ap_mac == m]
+                def _re_created(r: str, m: str = m) -> None:
+                    run_ids.append(r)
+                    recaps.append({"ap_mac": m, "run_id": r, "count": None})
+                    update_cycle(cycle_id, recaptures_json=store.dumps(recaps))
+                rrid, rcounts, _c = self._capture(ap_radios, RECAPTURE_SECONDS, on_created=_re_created)
+                rc = rcounts.get(m)
+                recaps[-1]["count"] = rc
+                result[m]["recaptured"] = True
+                result[m]["recapture_count"] = rc
+                update_cycle(cycle_id, counts_json=store.dumps(result), recaptures_json=store.dumps(recaps))
+                if rc is None:
+                    raise Stop(STATUS_FAILED, STOP_CAPTURE_FAILED, {"run_id": rrid, "ap_macs": [m]})
+                if rc == 0:
+                    detected.append({"ap_mac": m, "ap_name": names.get(m, ""), "channel": channels.get(m),
+                                     "cycle": n, "at": store.now_utc().isoformat() + "Z"})
+            update_cycle(cycle_id, capture_ended_at=store.now_utc())
+            if detected:
+                update_loop(self.loop_id, detected_json=store.dumps(detected))
+                raise Stop(STATUS_DETECTED, STOP_DETECTED, {"aps": detected, "cycle": n})
+
+            # 合格: 件数は記録したので pcapng は消す
+            for r in run_ids:
+                store.delete_run_files(r, self.pcap_dir)
+            update_cycle(cycle_id, status="passed", finished_at=store.now_utc(), files_kept=0)
+            self.cycles_done += 1
+            update_loop(self.loop_id, cycles_done=self.cycles_done)
+        except Stop as e:
+            cyc_status = {STATUS_DETECTED: "detected", STATUS_CANCELLED: "cancelled"}.get(e.status, "failed")
+            update_cycle(cycle_id, status=cyc_status, finished_at=store.now_utc(), error=e.code,
+                         files_kept=1 if run_ids else 0)
+            raise
+        except BaseException:
+            update_cycle(cycle_id, status="failed", finished_at=store.now_utc(), error=STOP_UNEXPECTED,
+                         files_kept=1 if run_ids else 0)
+            raise
+
+    # ------------------------------------------------------------------
+    def run(self) -> None:
+        now = store.now_utc()
+        deadline = self.clock() + self.max_hours * 3600
+        update_loop(self.loop_id, status="running", started_at=now,
+                    deadline_at=now + timedelta(hours=self.max_hours))
+        status, code, detail = STATUS_COMPLETED, None, {}
+        try:
+            n = 0
+            while True:
+                self._check_cancel()
+                if self.max_cycles and self.cycles_done >= self.max_cycles:
+                    code = STOP_MAX_CYCLES
+                    break
+                if self.clock() >= deadline:
+                    code = STOP_TIME_LIMIT
+                    break
+                n += 1
+                self.cycle(n)
+        except Stop as e:
+            status, code, detail = e.status, e.code, e.detail
+        except Exception:  # noqa: BLE001
+            logger.exception("radio-check: loop failed")
+            status, code, detail = STATUS_FAILED, STOP_UNEXPECTED, {"phase": self.phase}
+        finally:
+            detail = dict(detail or {})
+            detail["own_capture_running"] = self._own_capture_running()
+            update_loop(self.loop_id, status=status, stop_code=code, stop_detail=store.dumps(detail),
+                        phase=None, finished_at=store.now_utc(), cycles_done=self.cycles_done)
+
+    def _own_capture_running(self) -> Optional[bool]:
+        """停止後に、自分の起動したキャプチャが動いていないかを確かめる（動いていれば止めるのは runner）。"""
+        from models import PcapRun
+        db = store.session()
+        try:
+            ids = [r.active_capture_id for r in db.query(PcapRun).filter(
+                PcapRun.loop_id == self.loop_id, PcapRun.active_capture_id.isnot(None)).all()]
+        finally:
+            db.close()
+        s = self.api.capture_status(self.site_id)
+        if s.code != 200:
+            return None
+        if not is_running(s.body):
+            return False
+        return str(s.body.get("id") or "") in ids
+
+
+class _TransientStats(Exception):
+    def __init__(self, code: int):
+        super().__init__(str(code))
+        self.code = code
+
+
+def _run_row(run_id: str) -> dict[str, Any]:
+    from models import PcapRun
+    db = store.session()
+    try:
+        r = db.query(PcapRun).filter(PcapRun.id == run_id).first()
+        return {"status": r.status, "abort_reason": r.abort_reason} if r else {}
+    finally:
+        db.close()
+
+
+def cleanup_interrupted_loops(exclude: Optional[set[str]] = None) -> int:
+    """アプリ起動時: 実行中のまま残ったループを中断にする（自動で再開しない）。
+
+    exclude: このプロセスで動いているループ（起動直後に開始されたもの）は触らない。
+    """
+    from models import PcapLoop, PcapLoopCycle
+    db = store.session()
+    try:
+        rows = db.query(PcapLoop).filter(PcapLoop.status.in_(ACTIVE_STATUSES)).all()
+        n = 0
+        for r in rows:
+            if exclude and r.id in exclude:
+                continue
+            detail = {"phase": r.phase}
+            r.status = STATUS_INTERRUPTED
+            r.stop_code = STOP_INTERRUPTED
+            r.stop_detail = store.dumps(detail)
+            r.phase = None
+            r.finished_at = store.now_utc()
+            for c in db.query(PcapLoopCycle).filter(PcapLoopCycle.loop_id == r.id,
+                                                    PcapLoopCycle.status == "running").all():
+                c.status = "interrupted"
+                c.finished_at = store.now_utc()
+                c.files_kept = 1
+            n += 1
+        db.commit()
+        return n
+    finally:
+        db.close()
+
+
+def estimate_api_calls_per_hour(n_aps: int, n_groups: int, cycle_seconds: float,
+                                zero_aps_per_cycle: float = 0.0) -> dict[str, float]:
+    """1 時間あたりの Mist API 呼び出し数の見込み（キャプチャ用トークン）。"""
+    boot_polls = 15  # 起動待ち 5 分（20 秒ごと）
+    per_capture = (1 + 1 + CAPTURE_MAX_SECONDS / EARLY_END_POLL_SECONDS + 3 + 10 + 1)  # GET/POST/状態/停止/一覧/チャネル
+    per_recapture = (1 + 1 + RECAPTURE_SECONDS / EARLY_END_POLL_SECONDS + 3 + 10 + 1)
+    per_cycle = 1 + 1 + n_aps + boot_polls + n_groups * per_capture + zero_aps_per_cycle * per_recapture + 1
+    cycles = 3600 / max(cycle_seconds, 1)
+    return {"per_cycle": per_cycle, "cycles_per_hour": cycles, "per_hour": per_cycle * cycles}

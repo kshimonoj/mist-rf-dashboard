@@ -2052,11 +2052,18 @@ export interface PcapCandidates {
 
 async function pcapError(res: Response): Promise<ApiError> {
   let detail: string | undefined;
+  let code: string | undefined;
   try {
     const body = await res.json();
-    detail = typeof body?.detail === "string" ? maskedDetail(body.detail) : undefined;
+    const d = body?.detail;
+    if (typeof d === "string") detail = maskedDetail(d);
+    // detail が { code, message } なら code も持たせる（例: loop_running / run_running で画面の文を選ぶ）
+    else if (d && typeof d === "object") {
+      if (typeof d.message === "string") detail = maskedDetail(d.message);
+      if (typeof d.code === "string") code = d.code;
+    }
   } catch { /* ignore */ }
-  return new ApiError(detail ?? `Packet capture API error ${res.status}`, res.status);
+  return new ApiError(detail ?? `Packet capture API error ${res.status}`, res.status, code);
 }
 
 async function pcapWrite<T>(path: string, method: string, body?: unknown): Promise<T> {
@@ -2105,6 +2112,100 @@ export const fetchPcapResult = (runId: string, includeExcluded: boolean) =>
   pcapRead<PcapResult>(
     `/api/pcap/runs/${encodeURIComponent(runId)}/result?include_excluded=${includeExcluded ? "true" : "false"}`
   );
+
+// ── Radio Stuck Check: 再起動ループ検証（/api/pcap/loops） ──────────────────────
+// 書き込み（開始・強制停止・削除）は pcapWrite（管理パスワード付き）。AP の件数は配列で返る
+// （マスクは辞書のキーを置き換えないため、MAC を値として持たせている）。
+
+export type LoopStatus = "queued" | "running" | "completed" | "detected" | "failed" | "cancelled" | "interrupted";
+
+export interface LoopApRef {
+  ap_mac: string;
+  ap_name?: string;
+}
+
+export interface LoopDetectedAp extends LoopApRef {
+  channel?: number | null;
+  cycle: number;
+  at?: string;
+}
+
+export interface LoopSummary {
+  loop_id: string;
+  site_id: string;
+  status: LoopStatus;
+  stop_code: string | null;
+  stop_detail: {
+    aps?: (LoopApRef & { reason?: string; resent?: boolean; channel?: number | null })[];
+    ap_macs?: string[];
+    http?: number;
+    phase?: string | null;
+    cycle?: number;
+    own_capture_running?: boolean;
+    [k: string]: unknown;
+  };
+  phase: string | null;
+  phase_started_at: string | null;
+  max_hours: number;
+  max_cycles: number | null;
+  cycles_done: number;
+  current_cycle: number;
+  ap_count: number;
+  detected: LoopDetectedAp[];
+  token_source: "capture" | "standard" | null;
+  created_at: string | null;
+  started_at: string | null;
+  deadline_at: string | null;
+  finished_at: string | null;
+}
+
+export interface LoopApCount extends LoopApRef {
+  channel: number | null;
+  count: number | null;
+  recaptured: boolean;
+  recapture_count: number | null;
+}
+
+export interface LoopCycle {
+  cycle: number;
+  status: string;
+  error: string | null;
+  restart_sent_at: string | null;
+  all_up_at: string | null;
+  capture_started_at: string | null;
+  capture_ended_at: string | null;
+  finished_at: string | null;
+  resent: LoopApRef[];
+  counts: LoopApCount[];
+  recaptures: (LoopApRef & { run_id: string; count: number | null })[];
+  pcap_run_id: string | null;
+  files: { run_id: string; capture_id: string; group: number; ap_macs: string[]; file_bytes: number | null }[];
+}
+
+export interface LoopDetail extends LoopSummary {
+  cycles: LoopCycle[];
+}
+
+export interface LoopsStatus {
+  running: { loop_id: string; site_id: string; phase: string | null; current_cycle: number } | null;
+  last: { loop_id: string; status: LoopStatus; stop_code: string | null; finished_at: string | null } | null;
+}
+
+export const startLoop = (body: { site_id: string; max_hours: number; max_cycles: number | null; confirm: boolean }) =>
+  pcapWrite<{ loop_id: string; status: LoopStatus }>("/api/pcap/loops", "POST", body);
+
+export const cancelLoop = (loopId: string) =>
+  pcapWrite<{ loop_id: string; cancelling: boolean; phase: string | null }>(`/api/pcap/loops/${encodeURIComponent(loopId)}/cancel`, "POST");
+
+export const deleteLoop = (loopId: string) =>
+  pcapWrite<{ loop_id: string; deleted: boolean }>(`/api/pcap/loops/${encodeURIComponent(loopId)}`, "DELETE");
+
+export const fetchLoops = () => pcapRead<{ items: LoopSummary[] }>("/api/pcap/loops");
+
+export const fetchLoopsStatus = () => pcapRead<LoopsStatus>("/api/pcap/loops/status");
+
+export const fetchLoop = (loopId: string) =>
+  pcapRead<LoopDetail>(`/api/pcap/loops/${encodeURIComponent(loopId)}`);
 
 export const getPcapFileUrl = (runId: string, captureId: string) =>
   `${API_BASE}/api/pcap/runs/${encodeURIComponent(runId)}/files/${encodeURIComponent(captureId)}`;
