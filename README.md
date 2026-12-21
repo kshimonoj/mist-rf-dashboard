@@ -119,6 +119,7 @@ POLLING_INTERVAL_SECONDS=300
 TIMEZONE=Asia/Tokyo
 API_URL=http://localhost:8008
 CORS_ORIGINS=http://localhost:3007
+SETTINGS_SECRET_ENABLED=false
 SETTINGS_SECRET=
 ```
 
@@ -201,6 +202,54 @@ Enabling **30-Day Metrics History** in Settings does two things:
 > polling interval. A confirmation dialog is shown before enabling it. Turning it back off
 > shrinks retention to 7 days again on the next nightly prune — export any CSV logs you want to
 > keep before switching back.
+
+## Turning features on and off
+
+Each of the nine features in the left navigation (Site Overview, Floor Map, Insights, History,
+Hang AP, Floor Peak, RRM, Radio Stuck Check, Report) can be turned on or off on its own. Use the
+**Features** list in Settings, or the switch next to the page title of each feature.
+
+A turned-off feature is stopped completely:
+
+- it disappears from the left navigation, and opening its URL directly shows "This feature is
+  turned off" with a button to turn it on;
+- its API returns `403` with `{"detail": {"code": "feature_disabled", "features": [...]}}`;
+- its background work stops: data collection and analysis that **no enabled feature needs** are
+  removed from the scheduler, so they make no Mist API calls.
+
+Settings (environments, tokens, the features list, intervals) always work. The state is stored in
+the database, so every browser sees the same state, and a change applies at once without a
+restart. Nothing is collected while a feature is off, so after turning it back on there is **no
+data for the period it was off**.
+
+**Data collection each feature turns on**
+
+| Feature | Background collection it needs |
+|---|---|
+| Site Overview | AP stats (every polling interval), client stats (every client polling interval), AP events (hourly) |
+| Floor Map | none (reads Mist when the page is opened) |
+| Insights | AP stats, client stats, Insights analysis (hourly at :05) |
+| History | hourly CSV logs (AP metrics, clients, floor map, SLE, AP events), RF neighbors (daily 04:30) |
+| Hang AP | AP metrics log, AP events, RF neighbors |
+| Floor Peak | AP metrics log, floor map log |
+| RRM | AP metrics log, AP events |
+| Radio Stuck Check | none (calls Mist only when you run a capture or a reboot loop) |
+| Report | none (uses saved Hang AP / Floor Peak / RRM results) |
+
+The AP metrics log needs AP stats, and the client log needs client stats, so these are turned on
+together. Clean-up jobs (metrics pruning, log rotation, capture file rotation) always run; they do
+not call Mist.
+
+Radio Stuck Check cannot be turned off while a capture, candidate search or reboot loop is running.
+
+**Initial state**
+
+- **New installation** (empty database): all features are **off**. Nothing calls Mist until you
+  turn a feature on.
+- **Existing installation** (the database already has data or a registered environment when you
+  update): all features are **on**, so it keeps working as before.
+
+This is decided once, on the first start after the update, and recorded in the database.
 
 ## Switching Environments (Mist org)
 
@@ -747,9 +796,9 @@ The page has two tabs:
     only to start, stop and check the capture; listing and downloading the files and reading AP
     stats use the standard token. The reboot loop test uses the capture token (or the standard
     token if none) for all of its Mist calls, including restarts.
-- **`SETTINGS_SECRET` must be set** (see [Admin password (`SETTINGS_SECRET`)](#admin-password-settings_secret)).
-  Without it, starting, cancelling and deleting runs, and registering or deleting the capture
-  token, are refused.
+- **Turn on the admin password** (see [Admin password (`SETTINGS_SECRET`)](#admin-password-settings_secret)).
+  When it is off, anyone who can open this page can start captures and restart APs, and the page
+  shows a warning saying so.
 
 If the token has no permission, the run is aborted with a message saying that a token with
 Helpdesk or higher permission is needed. Nothing is started, so nothing has to be stopped.
@@ -829,7 +878,7 @@ affected AP identified.
 **Permissions.** Restarting needs a Mist token with **Helpdesk or higher** permission (the capture
 token, or the standard token if none). With a read-only (Observer) token, the restart is refused
 and the test stops at once with "Restarting requires Helpdesk or higher permission". Starting,
-force-stopping and deleting a test need the admin password (`SETTINGS_SECRET`).
+force-stopping and deleting a test need the admin password when it is turned on.
 
 **One cycle**
 
@@ -1042,37 +1091,42 @@ Details, the per-column rules and the CLI equivalent: [`backend/pseudonymizer/RE
 ### Admin password (`SETTINGS_SECRET`)
 
 `SETTINGS_SECRET` is an **admin password for this dashboard**. It has nothing to do with Mist API
-tokens.
+tokens. It is used only when `SETTINGS_SECRET_ENABLED=true`. **If `SETTINGS_SECRET_ENABLED` is
+missing or anything other than `true`, the admin password is off**, even if `SETTINGS_SECRET` has a
+value.
 
 **Setting it up**
 
-1. Put a long random value in `.env`:
+1. Put these lines in `.env`:
    ```env
+   SETTINGS_SECRET_ENABLED=true
    SETTINGS_SECRET=<long random value>   # e.g. the output of: openssl rand -hex 32
    ```
 2. Apply it: `docker compose up -d`
 3. In the browser, enter the same value under **Admin password (SETTINGS_SECRET)** at the bottom
    left of the sidebar. It is kept **per browser tab** and cleared when the tab is closed, so enter
-   it once in each tab you use.
+   it once in each tab you use. The field is shown only when the admin password is on.
 
 The browser sends it as the `X-Settings-Key` header.
 
+> **When updating from an earlier release:** the admin password used to be on whenever
+> `SETTINGS_SECRET` had a value. It is now off unless `.env` also has
+> `SETTINGS_SECRET_ENABLED=true`. **Add that line to keep the protection.**
+
 **Where it is needed**
 
-| Operation | `SETTINGS_SECRET` set | `SETTINGS_SECRET` not set |
-|---|---|---|
-| Viewing pages | not needed | works |
-| Packet capture: start / cancel / delete a run | admin password required | **refused** |
-| Reboot loop test: start / force stop / delete | admin password required | **refused** |
-| Capture token: register / delete | admin password required | **refused** |
-| Environments: add / edit / delete / switch | admin password required | allowed |
-| Packet capture: download a pcapng file | admin password required | allowed |
-| Other writes (deleting logs or analysis results, changing settings, uploading snapshots, …) | **not protected** | **not protected** |
+| Operation | `SETTINGS_SECRET_ENABLED=true`, `SETTINGS_SECRET` set | `SETTINGS_SECRET_ENABLED=true`, `SETTINGS_SECRET` empty | off (flag missing or `false`) |
+|---|---|---|---|
+| Viewing pages | not needed | works | works |
+| Every write: features on/off, environments, capture token, settings, packet capture, reboot loop test, deleting logs or results, uploads, … | admin password required | **refused** (set `SETTINGS_SECRET`) | allowed without a password |
+| Packet capture: download a pcapng file | admin password required | **refused** | allowed |
 
 **What it protects, and what it does not**
 
-- It protects **only** the operations marked above: token and environment changes, and packet
-  capture. Other writes are open to anyone who can reach the API.
+- When it is on, it protects every write to the API, including turning features on and off.
+  Reading is not protected.
+- When it is off, anyone who can reach the dashboard can change settings, start captures and
+  restart APs. The Radio Stuck Check page shows a warning about this.
 - It does **not** protect against anyone who can log in to the server: they can read `.env`.
 - Ports 8008 and 3007 are published on all interfaces. Do not run the dashboard on an untrusted
   network.

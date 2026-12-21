@@ -885,7 +885,7 @@ def client(pcap_db, tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
     from models import Credentials
     from routers import pcap as api_mod
-    import routers.credentials as cred
+    import admin_auth as cred
 
     db = pcap_db()
     db.add(Credentials(name="Test", mist_api_token="READ-TOKEN-SECRET-999", mist_org_id="test-org-id",
@@ -910,6 +910,7 @@ def client(pcap_db, tmp_path, monkeypatch):
                         {"wait": wait, "sleep": lambda s: None, "clock": clock,
                          "url_wait_seconds": 5, "url_poll_seconds": 1, "pcap_dir": str(tmp_path / "pcaps")})
     monkeypatch.setattr(cred, "_settings_secret", SETTINGS_KEY)
+    monkeypatch.setattr(cred, "_enabled", True)  # SETTINGS_SECRET_ENABLED=true
     app = FastAPI()
     app.include_router(api_mod.router)
     with TestClient(app, headers={"X-Settings-Key": SETTINGS_KEY}) as c:

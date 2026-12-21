@@ -10,7 +10,9 @@ services:
       - MIST_BASE_URL=${MIST_BASE_URL}
       - POLLING_INTERVAL_SECONDS=${POLLING_INTERVAL_SECONDS:-300}
       - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:3007}
-      # 設定・書き込み系 API の認可キー。pcap の書き込みは未設定なら拒否する（fail-closed）
+      # 管理パスワード（書き込み操作の認可キー）。SETTINGS_SECRET_ENABLED=true のときだけ有効（無ければ必ず無効）。
+      # 有効で SETTINGS_SECRET が空なら、書き込み操作をすべて拒否する（fail-closed）
+      - SETTINGS_SECRET_ENABLED=${SETTINGS_SECRET_ENABLED:-false}
       - SETTINGS_SECRET=${SETTINGS_SECRET:-}
       - HANGAP_RESULTS_MAX_FILES=${HANGAP_RESULTS_MAX_FILES:-50}
       - HANGAP_RESULTS_MAX_TOTAL_MB=${HANGAP_RESULTS_MAX_TOTAL_MB:-500}

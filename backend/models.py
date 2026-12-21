@@ -366,3 +366,22 @@ class PcapLoopCycle(Base):
     recaptures_json = Column(Text, nullable=True)  # JSON [{ap_mac, run_id, count}]
     files_kept = Column(Integer, default=0)  # 1 = pcapng を残した（停止した周回）
     error = Column(Text, nullable=True)
+
+
+class FeatureState(Base):
+    """左ナビの機能ごとの有効・無効（51番）。定義は features.py の FEATURES。"""
+    __tablename__ = "feature_states"
+
+    feature = Column(String, primary_key=True)
+    enabled = Column(Integer, nullable=False, default=0)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class FeatureInit(Base):
+    """初回起動時の判定（新しい環境 = 全部無効 / 既存の環境 = 全部有効）の記録。1 行だけ持つ。"""
+    __tablename__ = "feature_init"
+
+    id = Column(Integer, primary_key=True)
+    #: "new" | "existing"
+    mode = Column(String, nullable=False)
+    decided_at = Column(DateTime(timezone=True), server_default=func.now())

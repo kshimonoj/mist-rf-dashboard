@@ -9,6 +9,7 @@ import { fetchSites, SiteInfo } from "@/lib/api";
 import { resolveHomeTab } from "@/lib/nav";
 import { useMask } from "./providers";
 import { useShell } from "./components/AppShell";
+import { useFeatures } from "./components/FeaturesContext";
 import { useI18n } from "./i18n";
 import FloorMapTab, { FloorMapTabHandle } from "./components/FloorMapTab";
 
@@ -83,7 +84,10 @@ export default function HomePage() {
   const floorMapRef = useRef<FloorMapTabHandle>(null);
   const { masked, ready: maskReady } = useMask();
   // マスク状態が確定するまでと、マスク ON 中は Floor Map を作らない（背景画像を取りに行かせない）
-  const floorMapAllowed = maskReady && resolveHomeTab("floormap", masked) === "floormap";
+  // Floor Map が無効なら作らない（取得もしない）。Site Overview が無効ならサイト一覧を取らない（51番）
+  const { isEnabled } = useFeatures();
+  const floorMapAllowed = maskReady && resolveHomeTab("floormap", masked) === "floormap" && isEnabled("floormap");
+  const overviewEnabled = isEnabled("overview");
 
   // "/?tab=floormap" で来た場合（他ページの左ナビ・ブックマーク）は初期表示を合わせる。
   // マスク ON 中は左ナビと同じ判定で Site Overview に倒し、URL も "/" に戻す
@@ -104,7 +108,7 @@ export default function HomePage() {
   }, [registerFloorMapRows]);
 
   const { data: sites, isLoading, error: sitesError, mutate: mutateSites } = useSWR<SiteInfo[]>(
-    "sites",
+    overviewEnabled ? "sites" : null,
     () => fetchSites().then((d) => { setLastUpdated(new Date()); return d; }),
     { refreshInterval: 300000 }
   );

@@ -15,7 +15,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -27,8 +27,8 @@ from pcap.mist_api import MistCaptureApi
 from pcap.radios import radios_from_ap_stats, norm_mac
 from pcap import loop as rloop
 from pcap.runner import ABORT_CODES, CaptureRunner, cleanup_interrupted
-import routers.credentials as _credentials
-from routers.credentials import _check_settings_key
+import admin_auth
+from admin_auth import require_admin
 from utils import fmt_dt
 
 router = APIRouter(prefix="/api/pcap")
@@ -52,26 +52,23 @@ LOOP_PREFIX = "loop:"
 _CAND_ACTIVE: set[str] = set()
 
 
-# ---------------------------------------------------------------------------
-# 書き込み操作の認可（fail-closed）
-# ---------------------------------------------------------------------------
+def _ensure_enabled_locked() -> None:
+    """_LOCK の中で呼ぶ。機能の無効化（routers/features.py も _LOCK の中で切り替える）と開始が入れ違わないようにする。
 
-SETTINGS_SECRET_REQUIRED = (
-    "パケットキャプチャの書き込み操作には管理パスワード（SETTINGS_SECRET）の設定が必要です。"
-    ".env に SETTINGS_SECRET を設定してバックエンドを再起動し、画面のサイドバーの「管理パスワード」に同じ値を入力してください"
-)
-
-
-def _require_settings_key(x_settings_key: str = Header(default="")) -> None:
-    """Helpdesk トークンで顧客の Mist に書き込む操作の認可。
-
-    既存の _check_settings_key と違い、SETTINGS_SECRET が未設定なら拒否する（他の API の挙動は変えない）。
+    テストのようにルーター単体で使うときは、機能の状態に関係なく通す（main の機能ゲートが無いため）。
     """
-    secret = _credentials._settings_secret or ""
-    if not secret.strip():  # 空白だけの値も未設定として拒否する
-        raise HTTPException(status_code=403, detail=SETTINGS_SECRET_REQUIRED)
-    if not hmac.compare_digest(x_settings_key.strip().encode(), secret.strip().encode()):
-        raise HTTPException(status_code=401, detail="Invalid or missing X-Settings-Key header")
+    import features
+    if gate_by_feature and not features.is_enabled("radiocheck"):
+        raise HTTPException(status_code=403, detail={
+            "code": "feature_disabled", "features": ["radiocheck"],
+            "message": "この機能は無効です（radiocheck）。設定の「機能」で有効にしてください"})
+
+
+#: main.py が True にする（ルーター単体のテストでは機能の状態を見ない）
+gate_by_feature: bool = False
+
+
+# 書き込み操作の認可は admin_auth.require_admin に統一した（51番。SETTINGS_SECRET_ENABLED=true のときだけ効く）
 
 
 # ---------------------------------------------------------------------------
@@ -166,14 +163,14 @@ def capture_token_status() -> dict[str, Any]:
         db.close()
 
 
-@router.put("/capture-token", dependencies=[Depends(_require_settings_key)])
+@router.put("/capture-token", dependencies=[Depends(require_admin)])
 def set_capture_token(body: CaptureTokenBody) -> dict[str, Any]:
     token = (body.token or "").strip()
     if not token or len(token) > 512 or any(c.isspace() for c in token):
         raise HTTPException(status_code=400, detail="キャプチャ用トークンの形式が正しくありません")
     # 管理パスワード（SETTINGS_SECRET）の取り違えを拒否する。登録すると Mist へ Authorization として送られてしまう
-    secret = _credentials._settings_secret or ""
-    if secret.strip() and hmac.compare_digest(token.encode(), secret.strip().encode()):
+    secret = admin_auth.secret()
+    if secret and hmac.compare_digest(token.encode(), secret.encode()):
         raise HTTPException(status_code=400, detail=CAPTURE_TOKEN_IS_SETTINGS_KEY)
     db = store.session()
     try:
@@ -188,7 +185,7 @@ def set_capture_token(body: CaptureTokenBody) -> dict[str, Any]:
         db.close()
 
 
-@router.delete("/capture-token", dependencies=[Depends(_require_settings_key)])
+@router.delete("/capture-token", dependencies=[Depends(require_admin)])
 def delete_capture_token() -> dict[str, Any]:
     db = store.session()
     try:
@@ -266,7 +263,7 @@ def _thread_main(runner: CaptureRunner, site_id: str) -> None:
             logger.exception("pcap: rotate failed")
 
 
-@router.post("/runs", status_code=202, dependencies=[Depends(_require_settings_key)])
+@router.post("/runs", status_code=202, dependencies=[Depends(require_admin)])
 def create_run(body: RunCreate) -> dict[str, Any]:
     from models import PcapGroup, PcapRun
 
@@ -296,6 +293,7 @@ def create_run(body: RunCreate) -> dict[str, Any]:
                             detail="Mist のトークンが未設定です。環境設定でトークンを登録してください")
 
     with _LOCK:
+        _ensure_enabled_locked()
         if site_id in _SITE_ACTIVE:
             cur = _SITE_ACTIVE[site_id]
             if cur.startswith(LOOP_PREFIX):
@@ -445,6 +443,7 @@ def get_candidates(
         raise HTTPException(status_code=400, detail="Mist API のトークンが設定されていません")
     # 同じサイトの判定は同時に 1 本だけ（連打・並列で定期収集と共有のトークンの上限を使い切らないため）
     with _LOCK:
+        _ensure_enabled_locked()
         if site_id in _CAND_ACTIVE:
             raise HTTPException(status_code=409, detail={
                 "code": "candidates_running",
@@ -520,7 +519,7 @@ def get_result(run_id: str, include_excluded: bool = Query(False)) -> dict[str, 
         db.close()
 
 
-@router.post("/runs/{run_id}/cancel", dependencies=[Depends(_require_settings_key)])
+@router.post("/runs/{run_id}/cancel", dependencies=[Depends(require_admin)])
 def cancel_run(run_id: str) -> dict[str, Any]:
     with _LOCK:
         runner = _RUNNERS.get(run_id)
@@ -530,7 +529,7 @@ def cancel_run(run_id: str) -> dict[str, Any]:
     return {"run_id": run_id, "cancelling": True}
 
 
-@router.delete("/runs/{run_id}", dependencies=[Depends(_require_settings_key)])
+@router.delete("/runs/{run_id}", dependencies=[Depends(require_admin)])
 def delete_run(run_id: str) -> dict[str, Any]:
     with _LOCK:
         if run_id in _RUNNERS:
@@ -548,7 +547,7 @@ def delete_run(run_id: str) -> dict[str, Any]:
     return {"run_id": run_id, "deleted": True}
 
 
-@router.get("/runs/{run_id}/files/{capture_id}", dependencies=[Depends(_check_settings_key)])
+@router.get("/runs/{run_id}/files/{capture_id}", dependencies=[Depends(require_admin)])
 def download_file(run_id: str, capture_id: str):
     from models import PcapGroup
     db = store.session()
@@ -638,7 +637,7 @@ def _loop_thread_main(runner: "rloop.LoopRunner", site_id: str) -> None:
             logger.exception("pcap: rotate failed")
 
 
-@router.post("/loops", status_code=202, dependencies=[Depends(_require_settings_key)])
+@router.post("/loops", status_code=202, dependencies=[Depends(require_admin)])
 def create_loop(body: LoopCreate) -> dict[str, Any]:
     from models import PcapLoop
 
@@ -672,6 +671,7 @@ def create_loop(body: LoopCreate) -> dict[str, Any]:
                             detail="Mist のトークンが未設定です。環境設定でトークンを登録してください")
 
     with _LOCK:
+        _ensure_enabled_locked()
         # 開始の途中（"loop:pending"。_LOOPS に入る前）も実行中として数える。数えないと、別サイトへの並行した開始が
         # 2 本とも通り、2 サイトの再起動が同時に回る
         if _LOOPS or any(v.startswith(LOOP_PREFIX) for v in _SITE_ACTIVE.values()):
@@ -802,7 +802,7 @@ def get_loop(loop_id: str) -> dict[str, Any]:
         db.close()
 
 
-@router.post("/loops/{loop_id}/cancel", dependencies=[Depends(_require_settings_key)])
+@router.post("/loops/{loop_id}/cancel", dependencies=[Depends(require_admin)])
 def cancel_loop(loop_id: str) -> dict[str, Any]:
     with _LOCK:
         runner = _LOOPS.get(loop_id)
@@ -812,7 +812,7 @@ def cancel_loop(loop_id: str) -> dict[str, Any]:
     return {"loop_id": loop_id, "cancelling": True, "phase": runner.phase}
 
 
-@router.delete("/loops/{loop_id}", dependencies=[Depends(_require_settings_key)])
+@router.delete("/loops/{loop_id}", dependencies=[Depends(require_admin)])
 def delete_loop(loop_id: str) -> dict[str, Any]:
     with _LOCK:
         if loop_id in _LOOPS:
@@ -831,6 +831,30 @@ def delete_loop(loop_id: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # 起動時・定期処理
 # ---------------------------------------------------------------------------
+
+
+def busy_reason() -> Optional[dict]:
+    """Radio Stuck Check を無効にできない理由（キャプチャ・再起動ループ・候補の判定が実行中）。無ければ None。"""
+    from models import PcapLoop, PcapRun
+    with _LOCK:
+        site_active = dict(_SITE_ACTIVE)
+        cand_active = set(_CAND_ACTIVE)
+    db = store.session()
+    try:
+        runs = db.query(PcapRun).filter(PcapRun.status.in_(store.ACTIVE_STATUSES)).count()
+        db_loops = db.query(PcapLoop).filter(PcapLoop.status.in_(rloop.ACTIVE_STATUSES)).count()
+    finally:
+        db.close()
+    if any(v.startswith(LOOP_PREFIX) for v in site_active.values()) or db_loops:
+        return {"code": "loop_running", "message": "再起動ループ検証を実行中のため、Radio Stuck Check は無効にできません。"
+                "終わるか中止してから無効にしてください"}
+    if site_active or runs:
+        return {"code": "run_running", "message": "キャプチャを実行中のため、Radio Stuck Check は無効にできません。"
+                "終わるか中止してから無効にしてください"}
+    if cand_active:
+        return {"code": "candidates_running", "message": "候補を判定中のため、Radio Stuck Check は無効にできません。"
+                "終わってから無効にしてください"}
+    return None
 
 
 def startup_cleanup() -> None:

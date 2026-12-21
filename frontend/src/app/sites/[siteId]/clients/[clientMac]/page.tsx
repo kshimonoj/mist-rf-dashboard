@@ -15,6 +15,7 @@ import {
 import { toLocalString, toLocalTimeShort, toLocalDateTimeShort } from "@/lib/time";
 import { useTimezone } from "@/app/providers";
 import clsx from "clsx";
+import { useFeatures } from "@/app/components/FeaturesContext";
 
 type HourRange = 1 | 6 | 24 | 72;
 
@@ -130,7 +131,9 @@ function ChartBox({ title, data, hours, markers, children, rightAxis, yDomain }:
 // ── 警告バナー ─────────────────────────────────────────────────────────────────
 
 function InsightBanners({ clientMac }: { clientMac: string }) {
-  const { data } = useSWR<InsightsResponse>("insights", fetchInsights);
+  // Insights が無効なら取りに行かない（API も拒否される。分析も止まっている）
+  const { isEnabled } = useFeatures();
+  const { data } = useSWR<InsightsResponse>(isEnabled("insights") ? "insights" : null, fetchInsights);
   const issues = useMemo(
     () =>
       (data?.issues ?? []).filter(

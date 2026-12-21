@@ -3,6 +3,7 @@ import csv
 import json
 import logging
 import os
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -1341,13 +1342,57 @@ async def backfill_ap_events(days: int = 7) -> dict:
 
 
 async def save_hourly_logs():
-    """前回保存以降の ap_metrics 全件を CSV に書き出す（期間ログ方式）。"""
-    global last_log_saved_at
-    since = last_log_saved_at
+    """毎時ジョブ。有効な機能が使う手順（features.HOURLY_STEPS）だけを実行する（51番）。
+
+    ap_metrics の CSV は前回保存以降の全件を書き出す（期間ログ方式）。
+    ログのローテートと Insights の分析は別ジョブ（log_rotate / insights_analysis）に分けた。
+    """
+    import features
+
+    active = features.active_collections()
     now = datetime.now(timezone.utc)
     tz_obj = ZoneInfo(_app_timezone)
     now_local = now.astimezone(tz_obj)
     tz_abbr = now_local.strftime("%Z")
+    steps = [s for s in features.HOURLY_STEPS if s in active]
+    logger.info(f"[AUTO SAVE] Hourly steps: {steps or 'none'}")
+
+    if "ap_metrics_log" in active:
+        try:
+            await save_ap_metrics_log(now, tz_obj, tz_abbr)
+        except Exception as e:
+            logger.error(f"[AUTO SAVE] Failed: {e}")
+
+    if "floormap_log" in active:
+        try:
+            await save_floormap_log(now, tz_obj, tz_abbr)
+        except Exception as e:
+            logger.error(f"[FLOORMAP SAVE] Auto save failed: {e}")
+
+    if "sle_log" in active:
+        try:
+            await save_sle_log(now, tz_obj, tz_abbr)
+        except Exception as e:
+            logger.error(f"[SLE SAVE] Auto save failed: {e}")
+
+    if "client_log" in active:
+        try:
+            await save_client_log(now, tz_obj, tz_abbr)
+        except Exception as e:
+            logger.error(f"[CLIENT SAVE] Auto save failed: {e}")
+
+    if "ap_events" in active:
+        try:
+            await save_ap_events_log(now, tz_obj, tz_abbr)
+        except Exception as e:
+            logger.error(f"[AP EVENTS SAVE] Auto save failed: {e}")
+
+
+async def save_ap_metrics_log(now: datetime, tz_obj, tz_abbr: str) -> None:
+    """前回保存以降の ap_metrics 全件を CSV に書き出す（期間ログ方式）。"""
+    global last_log_saved_at
+    since = last_log_saved_at
+    now_local = now.astimezone(tz_obj)
     logger.info(f"[AUTO SAVE] Saving log since {since.isoformat()} ...")
 
     client = MistClient()
@@ -1399,29 +1444,14 @@ async def save_hourly_logs():
     finally:
         db.close()
 
-    try:
-        await save_floormap_log(now, tz_obj, tz_abbr)
-    except Exception as e:
-        logger.error(f"[FLOORMAP SAVE] Auto save failed: {e}")
 
-    try:
-        await save_sle_log(now, tz_obj, tz_abbr)
-    except Exception as e:
-        logger.error(f"[SLE SAVE] Auto save failed: {e}")
-
-    try:
-        await save_client_log(now, tz_obj, tz_abbr)
-    except Exception as e:
-        logger.error(f"[CLIENT SAVE] Auto save failed: {e}")
-
-    try:
-        await save_ap_events_log(now, tz_obj, tz_abbr)
-    except Exception as e:
-        logger.error(f"[AP EVENTS SAVE] Auto save failed: {e}")
-
+def log_rotate_job() -> None:
+    """data/logs のローテート（後片付け。機能に関係なく毎時動く。Mist API は呼ばない）。"""
     rotate_logs(_log_retention_days)
 
-    # ログ保存後に Insights 分析を実行（ローカルDBのみ参照・API コールなし）
+
+def run_insights_analysis() -> None:
+    """Insights の定期分析（ローカル DB のみ参照・Mist API は呼ばない）。"""
     try:
         from analysis.engine import run_analysis
         db = SessionLocal()
@@ -1431,3 +1461,103 @@ async def save_hourly_logs():
             db.close()
     except Exception as e:
         logger.error(f"[INSIGHTS] Auto analysis failed: {e}")
+
+
+# ---------------------------------------------------------------------------
+# ジョブの付け外し（51番）
+# ---------------------------------------------------------------------------
+
+#: 収集間隔（settings から更新される）。poll_mist は環境変数 POLLING_INTERVAL_SECONDS が初期値
+_polling_interval_seconds: int = int(os.getenv("POLLING_INTERVAL_SECONDS", "300"))
+#: 毎時ジョブを間隔指定に変えたか（設定で変えるまでは毎正時の cron）
+_log_interval_overridden: bool = False
+
+
+def _job_specs() -> dict:
+    """機能に応じて付け外しするジョブ: id -> (関数, トリガー, トリガーの引数, 追加の引数)。"""
+    if _log_interval_overridden:
+        hourly = ("interval", {"minutes": _log_interval_minutes})
+    else:
+        hourly = ("cron", {"minute": 0})
+    return {
+        "poll_mist": (poll_all_sites, "interval", {"seconds": _polling_interval_seconds}, {}),
+        "poll_clients": (poll_clients, "interval", {"seconds": _client_polling_interval_seconds}, {}),
+        "hourly_csv_log": (save_hourly_logs, hourly[0], hourly[1], {"misfire_grace_time": 600}),
+        # RRM 隣接はクラウド側が毎晩 1 回更新するだけなので日次取得で足りる
+        "rf_neighbors_daily": (save_rf_neighbors_daily, "cron", {"hour": 4, "minute": 30},
+                               {"misfire_grace_time": 3600}),
+        "insights_analysis": (run_insights_analysis, "cron", {"minute": 5}, {"misfire_grace_time": 600}),
+    }
+
+
+def add_housekeeping_jobs() -> None:
+    """機能に関係なく常に動く後片付け（features.HOUSEKEEPING_JOBS）。Mist API は呼ばない。"""
+    from pcap import store as pcap_store
+
+    scheduler.add_job(prune_old_metrics, "cron", hour=3, minute=0, id="prune_metrics",
+                      misfire_grace_time=3600, replace_existing=True)
+    scheduler.add_job(log_rotate_job, "cron", minute=10, id="log_rotate",
+                      misfire_grace_time=600, replace_existing=True)
+    scheduler.add_job(pcap_store.rotate, "cron", hour=4, minute=45, id="pcap_rotate",
+                      misfire_grace_time=3600, replace_existing=True)
+
+
+#: sync_jobs を直列にする（同時の切り替えで同じ ID のジョブを二重に付けない）
+_sync_lock = threading.Lock()
+#: 前回の sync_jobs の時点で動いていた収集（None = まだ一度も同期していない）
+_last_active_collections: "set[str] | None" = None
+
+
+def _restart_log_window(newly_active: set) -> None:
+    """止まっていた CSV ログを再開するときは、起点を今にする。
+
+    止まっている間も ap_metrics / client_metrics は（Site Overview などのために）貯まり続けるので、
+    起点が古いままだと再開後の最初の毎時ジョブが保持期間分を一度に読み込んで書き出してしまう。
+    無効だった期間のデータは残さない（51番 C-01）。
+    """
+    global last_log_saved_at, last_client_log_saved_at
+    now = datetime.now(timezone.utc)
+    if "ap_metrics_log" in newly_active:
+        last_log_saved_at = now
+        _persist_last_log_saved_at(now)
+    if "client_log" in newly_active:
+        last_client_log_saved_at = now
+
+
+def sync_jobs() -> dict:
+    """有効な機能が使う収集のジョブだけを動かす。足したジョブと止めたジョブを返す。"""
+    import features
+
+    global _last_active_collections
+    with _sync_lock:
+        active = set(features.active_collections())
+        if _last_active_collections is not None:
+            _restart_log_window(active - _last_active_collections)
+        _last_active_collections = active
+        needed = features.needed_jobs()
+        specs = _job_specs()
+        added, removed, failed = [], [], []
+        for job_id, (func, trigger, targs, extra) in specs.items():
+            try:
+                present = scheduler.get_job(job_id) is not None
+                if job_id in needed and not present:
+                    scheduler.add_job(func, trigger, id=job_id, **targs, **extra)
+                    added.append(job_id)
+                elif job_id not in needed and present:
+                    scheduler.remove_job(job_id)
+                    removed.append(job_id)
+            except Exception as e:  # 1 件の失敗で残りのジョブを付け損ねない
+                failed.append(job_id)
+                logger.error(f"[FEATURES] Failed to sync job {job_id}: {e}")
+        if added or removed:
+            logger.info(f"[FEATURES] Jobs started: {added or '-'} stopped: {removed or '-'}")
+        return {"added": added, "removed": removed, "failed": failed,
+                "running": sorted(j for j in specs if j in needed)}
+
+
+def reschedule_if_running(job_id: str, trigger: str, **kwargs) -> bool:
+    """ジョブが動いていれば間隔を変える。止まっていれば何もしない（次に付けるときに新しい間隔を使う）。"""
+    if scheduler.get_job(job_id) is None:
+        return False
+    scheduler.reschedule_job(job_id, trigger=trigger, **kwargs)
+    return True

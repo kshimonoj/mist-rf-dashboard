@@ -7,9 +7,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from admin_auth import require_admin
 from database import get_db
 from models import AppSettings
-from scheduler import scheduler
 import scheduler as sched_module
 
 router = APIRouter()
@@ -51,16 +51,17 @@ async def get_settings() -> dict[str, Any]:
     }
 
 
-@router.post("/api/settings")
+@router.post("/api/settings", dependencies=[Depends(require_admin)])
 async def update_settings(body: SettingsUpdate, db: Session = Depends(get_db)) -> dict[str, Any]:
     global _current_polling, _current_log_minutes, _current_retention_days, _current_timezone, _monitored_site_ids, _current_client_polling, _current_metrics_retention, _long_history_enabled
 
     if body.client_polling_interval_seconds is not None:
         if body.client_polling_interval_seconds < MIN_CLIENT_POLLING:
             raise HTTPException(status_code=400, detail="クライアントポーリング間隔は最小5分（300秒）です")
+        # ジョブが止まっている（その収集を使う機能が無効）ときは値だけ保存し、次に動かすときに使う
         try:
-            scheduler.reschedule_job(
-                "poll_clients", trigger="interval", seconds=body.client_polling_interval_seconds
+            sched_module.reschedule_if_running(
+                "poll_clients", "interval", seconds=body.client_polling_interval_seconds
             )
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Reschedule poll_clients failed: {e}")
@@ -73,18 +74,20 @@ async def update_settings(body: SettingsUpdate, db: Session = Depends(get_db)) -
 
     if body.polling_interval_seconds is not None:
         try:
-            scheduler.reschedule_job("poll_mist", trigger="interval", seconds=body.polling_interval_seconds)
+            sched_module.reschedule_if_running("poll_mist", "interval", seconds=body.polling_interval_seconds)
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Reschedule poll_mist failed: {e}")
         _current_polling = body.polling_interval_seconds
+        sched_module._polling_interval_seconds = body.polling_interval_seconds
 
     if body.log_interval_minutes is not None:
         try:
-            scheduler.reschedule_job("hourly_csv_log", trigger="interval", minutes=body.log_interval_minutes)
+            sched_module.reschedule_if_running("hourly_csv_log", "interval", minutes=body.log_interval_minutes)
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Reschedule hourly_csv_log failed: {e}")
         _current_log_minutes = body.log_interval_minutes
         sched_module._log_interval_minutes = body.log_interval_minutes
+        sched_module._log_interval_overridden = True
 
     if body.log_retention_days is not None:
         _current_retention_days = body.log_retention_days

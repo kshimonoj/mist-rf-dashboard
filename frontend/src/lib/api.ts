@@ -30,6 +30,16 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * 書き込み（GET 以外）の fetch。管理パスワードのヘッダ（settingsKeyHeaders）を付ける。
+ * サーバは SETTINGS_SECRET_ENABLED=true のときだけ確かめる（51番。すべての書き込み操作が対象）。
+ */
+function writeFetch(url: string, init: RequestInit): Promise<Response> {
+  const headers = new Headers(init.headers);
+  for (const [k, v] of Object.entries(settingsKeyHeaders())) headers.set(k, v);
+  return fetch(url, { ...init, headers });
+}
+
 async function apiFetch<T>(path: string): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`);
   if (!res.ok) {
@@ -288,7 +298,7 @@ export const getLogsZipUrl = (filenames: string[]) =>
   `${API_BASE}/api/logs/download-zip?files=${filenames.join(",")}`;
 
 export async function deleteLogs(filenames: string[]): Promise<{ deleted: number }> {
-  const res = await fetch(`${API_BASE}/api/logs`, {
+  const res = await writeFetch(`${API_BASE}/api/logs`, {
     method: "DELETE",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ filenames }),
@@ -308,12 +318,12 @@ export interface SnapshotInfo {
 }
 
 export async function pollNow(): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/poll-now`, { method: "POST" });
+  const res = await writeFetch(`${API_BASE}/api/poll-now`, { method: "POST" });
   if (!res.ok) throw new Error(`Poll error ${res.status}`);
 }
 
 export async function createSnapshot(): Promise<SnapshotInfo> {
-  const res = await fetch(`${API_BASE}/api/snapshots`, { method: "POST" });
+  const res = await writeFetch(`${API_BASE}/api/snapshots`, { method: "POST" });
   if (!res.ok) throw new Error(`Snapshot error ${res.status}`);
   return maskedJson(res);
 }
@@ -368,7 +378,7 @@ export const fetchSnapshotDbs = () => apiFetch<SnapshotDbMeta[]>("/api/snapshot-
 
 export async function createSnapshotDb(slot?: number): Promise<SnapshotDbMeta> {
   const qs = slot ? `?slot=${slot}` : "";
-  const res = await fetch(`${API_BASE}/api/snapshot-db${qs}`, { method: "POST" });
+  const res = await writeFetch(`${API_BASE}/api/snapshot-db${qs}`, { method: "POST" });
   if (!res.ok) {
     let detail: string | undefined;
     try { detail = maskedDetail((await res.json()).detail); } catch { /* ignore */ }
@@ -405,7 +415,7 @@ export async function uploadSnapshotDb(file: File, slot?: number): Promise<Snaps
   const fd = new FormData();
   fd.append("file", file);
   const qs = slot ? `?slot=${slot}` : "";
-  const res = await fetch(`${API_BASE}/api/snapshot-db/upload${qs}`, { method: "POST", body: fd });
+  const res = await writeFetch(`${API_BASE}/api/snapshot-db/upload${qs}`, { method: "POST", body: fd });
   if (!res.ok) {
     let detail: string | undefined;
     try { detail = maskedDetail((await res.json()).detail); } catch { /* ignore */ }
@@ -477,7 +487,7 @@ export const fetchFloorMapSites = () => apiFetch<SiteSimple[]>("/api/floor-map/s
 export async function saveFloorMapLog(
   rows: FloorMapSaveRow[]
 ): Promise<{ filename: string | null; record_count: number }> {
-  const res = await fetch(`${API_BASE}/api/logs/floormap/save`, {
+  const res = await writeFetch(`${API_BASE}/api/logs/floormap/save`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(rows),
@@ -495,7 +505,7 @@ export const getFloorMapImageUrl = (siteId: string, mapId: string) =>
 export async function updateSettings(
   body: Partial<Pick<Settings, "polling_interval_seconds" | "log_interval_minutes" | "log_retention_days" | "timezone" | "monitored_site_ids" | "client_polling_interval_seconds" | "metrics_retention_days" | "long_history_enabled">>
 ): Promise<Settings> {
-  const res = await fetch(`${API_BASE}/api/settings`, {
+  const res = await writeFetch(`${API_BASE}/api/settings`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -533,7 +543,7 @@ export const fetchTagClients = (tag: string) =>
   apiFetch<ClientInfo[]>(`/api/tags/${encodeURIComponent(tag)}/clients`);
 
 export async function putApTag(apId: string, tags: string): Promise<{ tags: string[] }> {
-  const res = await fetch(`${API_BASE}/api/tags/aps/${apId}`, {
+  const res = await writeFetch(`${API_BASE}/api/tags/aps/${apId}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ tags }),
@@ -543,7 +553,7 @@ export async function putApTag(apId: string, tags: string): Promise<{ tags: stri
 }
 
 export async function putClientTag(mac: string, tags: string): Promise<{ tags: string[] }> {
-  const res = await fetch(`${API_BASE}/api/tags/clients/${mac}`, {
+  const res = await writeFetch(`${API_BASE}/api/tags/clients/${mac}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ tags }),
@@ -600,7 +610,7 @@ export const fetchInsights = (view?: "history") =>
   apiFetch<InsightsResponse>(`/api/insights${view ? `?view=${view}` : ""}`);
 
 export async function analyzeInsights(): Promise<InsightsResponse> {
-  const res = await fetch(`${API_BASE}/api/insights/analyze`, { method: "POST" });
+  const res = await writeFetch(`${API_BASE}/api/insights/analyze`, { method: "POST" });
   if (!res.ok) throw new Error(`Insights analyze error ${res.status}`);
   return maskedJson(res);
 }
@@ -694,7 +704,7 @@ export interface ApEventsBackfillResult {
 }
 
 export async function backfillApEvents(days = 7): Promise<ApEventsBackfillResult> {
-  const res = await fetch(`${API_BASE}/api/ap-events/backfill?days=${days}`, { method: "POST" });
+  const res = await writeFetch(`${API_BASE}/api/ap-events/backfill?days=${days}`, { method: "POST" });
   if (!res.ok) throw new Error(`Backfill error ${res.status}`);
   return maskedJson(res);
 }
@@ -728,7 +738,7 @@ async function credentialsRequest<T>(
     "Content-Type": "application/json",
     ...settingsKeyHeaders(),
   };
-  const res = await fetch(`${API_BASE}${path}`, {
+  const res = await writeFetch(`${API_BASE}${path}`, {
     method,
     headers,
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
@@ -982,7 +992,7 @@ async function hangapDetail(res: Response): Promise<string | undefined> {
 }
 
 export async function startHangapAnalysis(body: HangapAnalyzeBody): Promise<HangapStartResult> {
-  const res = await fetch(`${API_BASE}/api/hangap/analyze`, {
+  const res = await writeFetch(`${API_BASE}/api/hangap/analyze`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -1100,7 +1110,7 @@ export const getHangapSavedDownloadUrl = (name: string, format: "xlsx" | "csv") 
 
 /** 1 組（xlsx/csv/json）をまとめて削除する。 */
 export async function deleteHangapSavedResult(name: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/hangap/results/${encodeURIComponent(name)}`, {
+  const res = await writeFetch(`${API_BASE}/api/hangap/results/${encodeURIComponent(name)}`, {
     method: "DELETE",
   });
   if (!res.ok) throw new Error((await hangapDetail(res)) ?? `Hang AP delete error ${res.status}`);
@@ -1280,7 +1290,7 @@ export async function restorePseudonymized(
 ): Promise<{ filename: string; report: RestoreReport | null }> {
   const form = new FormData();
   for (const file of files) form.append("files", file);
-  const res = await fetch(
+  const res = await writeFetch(
     `${API_BASE}/api/pseudonymize/restore?no_time=${noTime ? "true" : "false"}`,
     { method: "POST", body: form },
   );
@@ -1451,7 +1461,7 @@ export async function fetchFloorPeakLogSites(refresh = false): Promise<HangapLog
 export async function startFloorPeakAnalysis(
   body: FloorPeakAnalyzeBody
 ): Promise<FloorPeakStartResult> {
-  const res = await fetch(`${API_BASE}/api/floorpeak/analyze`, {
+  const res = await writeFetch(`${API_BASE}/api/floorpeak/analyze`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -1498,7 +1508,7 @@ export async function fetchFloorPeakSavedResults(): Promise<FloorPeakSavedResult
 }
 
 export async function deleteFloorPeakSavedResult(name: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/floorpeak/results/${encodeURIComponent(name)}`, {
+  const res = await writeFetch(`${API_BASE}/api/floorpeak/results/${encodeURIComponent(name)}`, {
     method: "DELETE",
   });
   if (!res.ok) throw new Error((await floorPeakDetail(res)) ?? `Floor peak delete error ${res.status}`);
@@ -1748,7 +1758,7 @@ export async function fetchRrmLogSites(refresh = false): Promise<HangapLogSites>
 }
 
 export async function startRrmAnalysis(body: RrmAnalyzeBody): Promise<RrmStartResult> {
-  const res = await fetch(`${API_BASE}/api/rrm/analyze`, {
+  const res = await writeFetch(`${API_BASE}/api/rrm/analyze`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -1795,7 +1805,7 @@ export async function fetchRrmSavedResults(): Promise<RrmSavedResult[]> {
 }
 
 export async function deleteRrmSavedResult(name: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/rrm/results/${encodeURIComponent(name)}`, {
+  const res = await writeFetch(`${API_BASE}/api/rrm/results/${encodeURIComponent(name)}`, {
     method: "DELETE",
   });
   if (!res.ok) throw new Error((await rrmDetail(res)) ?? `RRM delete error ${res.status}`);
@@ -1895,7 +1905,7 @@ async function reportDetail(res: Response): Promise<string | undefined> {
 export async function startReportGeneration(
   body: ReportGenerateBody
 ): Promise<ReportStartResult> {
-  const res = await fetch(`${API_BASE}/api/report/generate`, {
+  const res = await writeFetch(`${API_BASE}/api/report/generate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -1928,7 +1938,7 @@ export async function fetchReportResult(jobId: string): Promise<ReportResult> {
 }
 
 export async function deleteReportJob(jobId: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/report/jobs/${jobId}`, { method: "DELETE" });
+  const res = await writeFetch(`${API_BASE}/api/report/jobs/${jobId}`, { method: "DELETE" });
   if (!res.ok) throw new Error((await reportDetail(res)) ?? `Report delete error ${res.status}`);
 }
 
@@ -2073,7 +2083,7 @@ async function pcapError(res: Response): Promise<ApiError> {
 }
 
 async function pcapWrite<T>(path: string, method: string, body?: unknown): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
+  const res = await writeFetch(`${API_BASE}${path}`, {
     method,
     headers: { "Content-Type": "application/json", ...settingsKeyHeaders() },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
@@ -2265,4 +2275,69 @@ export async function fetchPcapCandidates(
   const raw = (await res.json()) as PcapCandidates;
   const realMacs = raw.items.map((x) => x.ap_mac);
   return { data: maskResponse(raw), realMacs };
+}
+
+// ── 機能の有効・無効（/api/features、51番） ───────────────────────────────────
+// 中身はアプリの設定だけ（実名を含まない）なので、マスクの変換は通さない。
+
+export type FeatureId =
+  | "overview" | "floormap" | "insights" | "history" | "hangap" | "floorpeak" | "rrm" | "radiocheck" | "report";
+
+export interface FeatureItem {
+  id: FeatureId;
+  enabled: boolean;
+  updated_at: string | null;
+  /** その機能が使う収集（requires を含む） */
+  collections: string[];
+}
+
+export interface CollectionSchedule {
+  kind: "interval" | "hourly" | "daily";
+  seconds?: number;
+  minutes?: number;
+  time?: string;
+}
+
+export interface FeaturesResponse {
+  features: FeatureItem[];
+  collections: Record<string, { active: boolean; job_id: string; schedule: CollectionSchedule | null }>;
+  initial_mode: "new" | "existing" | null;
+  decided_at: string | null;
+  running_jobs: string[];
+  /** 管理パスワード（SETTINGS_SECRET_ENABLED / SETTINGS_SECRET）の状態。値は返らない */
+  admin: { enabled: boolean; configured: boolean };
+}
+
+async function featureError(res: Response): Promise<ApiError> {
+  let code: string | undefined;
+  let message: string | undefined;
+  try {
+    const detail = (await res.json())?.detail;
+    if (typeof detail === "string") message = detail;
+    else if (detail && typeof detail === "object") {
+      if (typeof detail.code === "string") code = detail.code;
+      if (typeof detail.message === "string") message = detail.message;
+      // 実行中で無効にできない: 理由（loop_running など）を "busy.<理由>" で持たせる（lib/features.ts の toggleErrorKey）
+      if (code === "feature_busy" && typeof detail.reason === "string") code = `busy.${detail.reason}`;
+    }
+  } catch { /* 本文が JSON でない */ }
+  return new ApiError(message ?? `Features error ${res.status}`, res.status, code);
+}
+
+export async function fetchFeatures(): Promise<FeaturesResponse> {
+  const res = await fetch(`${API_BASE}/api/features`);
+  if (!res.ok) throw await featureError(res);
+  return (await res.json()) as FeaturesResponse;
+}
+
+export async function setFeatureEnabled(
+  id: FeatureId, enabled: boolean,
+): Promise<FeaturesResponse & { changed: boolean }> {
+  const res = await writeFetch(`${API_BASE}/api/features/${encodeURIComponent(id)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled }),
+  });
+  if (!res.ok) throw await featureError(res);
+  return (await res.json()) as FeaturesResponse & { changed: boolean };
 }

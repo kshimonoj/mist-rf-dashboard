@@ -117,15 +117,20 @@ async def create_snapshot() -> dict[str, Any]:
         sched_module.last_log_saved_at = now
         sched_module._persist_last_log_saved_at(now)
 
-        try:
-            await sched_module.save_floormap_log(now, tz_obj, tz_abbr, filename_suffix="manual")
-        except Exception as fm_err:
-            logger.warning(f"Floor map log save failed (non-critical): {fm_err}")
+        # 付随するログは、それを使う機能が有効なときだけ保存する（51番）
+        import features
 
-        try:
-            await sched_module.save_rf_neighbors_log(now, tz_obj, tz_abbr, filename_suffix="manual")
-        except Exception as rf_err:
-            logger.warning(f"RF neighbors log save failed (non-critical): {rf_err}")
+        if features.collection_active("floormap_log"):
+            try:
+                await sched_module.save_floormap_log(now, tz_obj, tz_abbr, filename_suffix="manual")
+            except Exception as fm_err:
+                logger.warning(f"Floor map log save failed (non-critical): {fm_err}")
+
+        if features.collection_active("rf_neighbors"):
+            try:
+                await sched_module.save_rf_neighbors_log(now, tz_obj, tz_abbr, filename_suffix="manual")
+            except Exception as rf_err:
+                logger.warning(f"RF neighbors log save failed (non-critical): {rf_err}")
 
         return {
             "id": snap.id,

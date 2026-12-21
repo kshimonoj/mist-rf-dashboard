@@ -69,6 +69,7 @@ import {
 } from "@/lib/pcap";
 import { isAlertStop, LOOP_ACK_EVENT, LOOP_ACK_STORAGE_KEY } from "@/lib/radioLoop";
 import { getSettingsKey, SETTINGS_KEY_EVENT } from "@/lib/settingsKey";
+import { useFeatures } from "@/app/components/FeaturesContext";
 import { toLocalDateTimeShort, toLocalString } from "@/lib/time";
 
 type TFn = (key: string, params?: Record<string, string | number>) => string;
@@ -468,6 +469,8 @@ function RunForm({
 }) {
   const { t } = useI18n();
   const keyPresent = useSettingsKeyPresent();
+  // 管理パスワードが無効（SETTINGS_SECRET_ENABLED が true でない）ならキーは要らない（51番）
+  const { adminEnabled } = useFeatures();
   const [mode, setMode] = useState<"site" | "zero">("site");
   const [siteId, setSiteId] = useState("");
   const [seconds, setSeconds] = useState(SECONDS_DEFAULT);
@@ -482,7 +485,7 @@ function RunForm({
   const site = sites.find((s) => s.id === siteId);
   const secondsOk = Number.isInteger(seconds) && seconds >= SECONDS_MIN && seconds <= SECONDS_MAX;
   const blockers: string[] = [];
-  if (!keyPresent) blockers.push(t("pcap.block.noKey"));
+  if (adminEnabled && !keyPresent) blockers.push(t("pcap.block.noKey"));
   if (activeRun) blockers.push(t("pcap.block.running"));
   if (siteId && loopSiteId === siteId) blockers.push(t("pcap.block.loopRunning"));
   if (!siteId) blockers.push(t("pcap.block.noSite"));
@@ -976,6 +979,7 @@ type RadioTab = "single" | "loop";
 export default function RadioCheckPage() {
   const { t } = useI18n();
   const { masked } = useMask();
+  const { loaded: featuresLoaded, adminEnabled: adminEnabledTop } = useFeatures();
   const { data: sites, error: sitesError, isLoading: sitesLoading, mutate: mutateSites } =
     useSWR<SiteInfo[]>("sites", fetchSites);
   const siteState: SiteListState = {
@@ -1020,6 +1024,14 @@ export default function RadioCheckPage() {
         <h1 className="text-lg font-semibold" style={{ color: "var(--text-primary)" }}>Radio Stuck Check</h1>
         <p className="text-xs mt-1" style={{ color: "var(--text-secondary)" }}>{t("rc.description")}</p>
         {masked && <p className="text-xs mt-1" style={{ color: "var(--text-muted)" }}>{t("pcap.maskNote")}</p>}
+        {/* 管理パスワードが無効なら、誰でもキャプチャ・再起動を実行できることを知らせる（51番） */}
+        {featuresLoaded && !adminEnabledTop && (
+          <p role="note" data-admin-disabled-warning=""
+            className="text-xs mt-2 px-3 py-2 rounded border"
+            style={{ color: "var(--yellow)", borderColor: "var(--yellow)" }}>
+            {t("rc.adminDisabledWarning")}
+          </p>
+        )}
       </header>
 
       <div className="flex gap-1 border-b" style={{ borderColor: "var(--chart-grid)" }} role="tablist">

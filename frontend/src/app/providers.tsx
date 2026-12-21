@@ -6,6 +6,7 @@ import { fetchAllSites, fetchSettings } from "@/lib/api";
 import { isMaskEnabled, setMaskEnabled } from "@/lib/mask";
 import { I18nProvider, useI18n } from "./i18n";
 import AppShell from "./components/AppShell";
+import { FeaturesProvider, useFeatures } from "./components/FeaturesContext";
 
 interface TimezoneContextValue {
   timezone: string;
@@ -96,9 +97,6 @@ export function Providers({ children }: { children: ReactNode }) {
     apply();
     const observer = new MutationObserver(apply);
     observer.observe(document.head, { subtree: true, childList: true, characterData: true });
-    // サイト名を先に採番しておく。自由文（分析条件など）の置き換えは
-    // 「すでに採番済みの実名」を手掛かりにするため、早めに一覧を通しておく。
-    fetchAllSites().catch(() => {});
     return () => {
       observer.disconnect();
       if (document.title.startsWith(prefix)) document.title = document.title.slice(prefix.length);
@@ -110,11 +108,29 @@ export function Providers({ children }: { children: ReactNode }) {
       <TimezoneContext.Provider value={{ timezone, setTimezone }}>
         <I18nProvider>
           {/* バナーは上部バーと一緒に固定する（本文・左ナビと重ならない） */}
-          <AppShell banner={masked ? <MaskBanner onDisable={() => toggleMask(false)} /> : null}>
-            {children}
-          </AppShell>
+          {/* 機能の有効・無効（51番）。左ナビ・各画面・設定がここから読む */}
+          <FeaturesProvider>
+            <MaskSitePrefetch masked={masked} />
+            <AppShell banner={masked ? <MaskBanner onDisable={() => toggleMask(false)} /> : null}>
+              {children}
+            </AppShell>
+          </FeaturesProvider>
         </I18nProvider>
       </TimezoneContext.Provider>
     </MaskContext.Provider>
   );
+}
+
+/**
+ * マスク中は、サイト名を先に採番しておく。自由文（分析条件など）の置き換えは
+ * 「すでに採番済みの実名」を手掛かりにするため、早めに一覧を通しておく。
+ * 一覧は Mist から取るので、有効な機能が 1 つも無いときは呼ばない（51番: 無効の機能は Mist を呼ばない）。
+ */
+function MaskSitePrefetch({ masked }: { masked: boolean }) {
+  const { loaded, enabled } = useFeatures();
+  const anyEnabled = loaded && enabled.size > 0;
+  useEffect(() => {
+    if (masked && anyEnabled) fetchAllSites().catch(() => {});
+  }, [masked, anyEnabled]);
+  return null;
 }

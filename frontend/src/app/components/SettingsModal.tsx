@@ -7,6 +7,7 @@ import { fetchSettings, fetchAllSites, updateSettings, pollNow } from "@/lib/api
 import { useTimezone } from "@/app/providers";
 import { useI18n } from "@/app/i18n";
 import EnvironmentsSection from "./EnvironmentsSection";
+import { FeaturesSection, useFeatures } from "./FeaturesContext";
 import ModalShell from "./ModalShell";
 import SiteListError from "./SiteListError";
 
@@ -48,6 +49,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   const { setTimezone: setGlobalTimezone } = useTimezone();
   const { t } = useI18n();
   const { data, mutate } = useSWR("settings", fetchSettings);
+  const { collectionActive, data: featuresData } = useFeatures();
   const { data: allSites, error: allSitesError, mutate: mutateAllSites } = useSWR("all-sites", fetchAllSites);
 
   const [pollInterval, setPollInterval] = useState<number | "">(data?.polling_interval_seconds ?? "");
@@ -151,7 +153,10 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
 
       // ホーム画面のサイト一覧を即時更新してポーリング再実行
       globalMutate("sites");
-      pollNow().catch(() => {});
+      // AP の統計を使う機能が 1 つも無効なら、ポーリングは呼ばない（API も拒否される）
+      if (collectionActive("ap_stats")) pollNow().catch(() => {});
+      // 収集間隔の説明（機能の一覧）を新しい値にする
+      if (featuresData) globalMutate("features");
 
       setToast({ msg: t("settings.applied"), ok: true });
       setTimeout(() => setToast(null), 3000);
@@ -193,6 +198,9 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     >
           {/* Environments (Mist 接続情報の管理・切り替え) */}
           <EnvironmentsSection />
+
+          {/* 機能の有効・無効（51番） */}
+          <FeaturesSection />
 
           {/* Polling Interval */}
           <div>

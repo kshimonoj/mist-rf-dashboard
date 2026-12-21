@@ -5,19 +5,19 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
 from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 load_dotenv()
 
+import admin_auth
+import features
 from database import Base, SessionLocal, engine, migrate_db
 from models import AppSettings, Credentials
-from routers import aps, clients, credentials, floor_map, floorpeak, hangap, insights, logs, pcap, poll, pseudonymize, radio, report, rrm, settings, sites, sle, snapshot_db, snapshots, tags
+from routers import aps, clients, credentials, features as features_router, floor_map, floorpeak, hangap, insights, logs, pcap, poll, pseudonymize, radio, report, rrm, settings, sites, sle, snapshot_db, snapshots, tags
 import scheduler as sched_module
-from scheduler import (
-    poll_all_sites, poll_clients, prune_old_metrics,
-    save_hourly_logs, save_rf_neighbors_daily, scheduler,
-)
+from scheduler import scheduler
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -125,27 +125,53 @@ async def lifespan(app: FastAPI):
     os.makedirs("/app/data/snapshots", exist_ok=True)
     migrate_db()
     Base.metadata.create_all(bind=engine)
+    # 初回の判定（新しい環境 = 全部無効 / 既存の環境 = 全部有効）は、.env からの資格情報のシードより前に行う
+    features.initialize(SessionLocal, engine)
     _init_credentials()
     _init_app_settings()
-    interval = int(os.getenv("POLLING_INTERVAL_SECONDS", "300"))
-    scheduler.add_job(poll_all_sites, "interval", seconds=interval, id="poll_mist")
-    client_interval = sched_module._client_polling_interval_seconds
-    scheduler.add_job(poll_clients, "interval", seconds=client_interval, id="poll_clients")
-    scheduler.add_job(save_hourly_logs, "cron", minute=0, id="hourly_csv_log", misfire_grace_time=600)
-    scheduler.add_job(prune_old_metrics, "cron", hour=3, minute=0, id="prune_metrics", misfire_grace_time=3600)
-    # RRM 隣接はクラウド側が毎晩 1 回更新するだけなので日次取得で足りる
-    scheduler.add_job(save_rf_neighbors_daily, "cron", hour=4, minute=30,
-                      id="rf_neighbors_daily", misfire_grace_time=3600)
-    # パケットキャプチャ: 前回プロセスの後始末（自分の capture id だけ止める）とローテート
+    logger.info(f"Admin password (SETTINGS_SECRET): enabled={admin_auth.is_enabled()} "
+                f"configured={admin_auth.is_configured()}")
+    if admin_auth.is_configured() and not admin_auth.is_enabled():
+        # 以前のリリースは SETTINGS_SECRET に値があれば保護していた。更新で保護が外れたことに気づけるようにする
+        logger.warning("SETTINGS_SECRET is set but SETTINGS_SECRET_ENABLED is not 'true': the admin password is OFF "
+                       "and every write is allowed without it. Add SETTINGS_SECRET_ENABLED=true to .env to keep it on.")
+    pcap.gate_by_feature = True
+    # 後片付け（Mist API を呼ばない）は常に動かし、収集・定期分析は有効な機能が使うものだけ動かす
+    sched_module.add_housekeeping_jobs()
+    sched_module.sync_jobs()
+    # パケットキャプチャ: 前回プロセスの後始末（自分の capture id だけ止める）とローテート。
+    # radiocheck が無効でも起動時に 1 回だけ行う（実行中の run が DB に残っているときだけ Mist を呼ぶ。
+    # 残っていなければ Mist は呼ばない）。有効化のたびに行うと、有効化の直後に始めたキャプチャを
+    # 前回の残りと取り違えて止めてしまうため、起動時だけにする
     import threading
     threading.Thread(target=pcap.startup_cleanup, daemon=True, name="pcap-startup").start()
-    scheduler.add_job(pcap.store.rotate, "cron", hour=4, minute=45, id="pcap_rotate", misfire_grace_time=3600)
     scheduler.start()
     yield
     scheduler.shutdown()
 
 
 app = FastAPI(title="Mist Dashboard API", lifespan=lifespan)
+
+@app.middleware("http")
+async def feature_and_admin_gate(request: Request, call_next):
+    """無効な機能の API を拒否し（feature_disabled）、書き込み操作に管理パスワードを求める。
+
+    CORS より内側に置く（拒否の応答にも CORS ヘッダが付き、画面が理由を読めるように）。
+    """
+    # ルーティングと同じ scope["path"] で判定する。request.url.path は Host ヘッダから URL を組み立て直すので、
+    # Host に "#" や "/" を入れられるとパスがずれ、ゲートを素通りされる
+    path = request.scope.get("path", "")
+    method = request.method.upper()
+    if path.startswith("/api/") and method != "OPTIONS":
+        denied = features.denied_by(method, path)
+        if denied is not None:
+            return JSONResponse(status_code=403, content={"detail": denied})
+        if method not in admin_auth.READ_METHODS:
+            bad = admin_auth.check(request.headers.get("x-settings-key"))
+            if bad is not None:
+                return JSONResponse(status_code=bad[0], content={"detail": bad[1]})
+    return await call_next(request)
+
 
 cors_origins_str = os.getenv("CORS_ORIGINS", "http://localhost:3007")
 cors_origins = [origin.strip() for origin in cors_origins_str.split(",")]
@@ -182,6 +208,7 @@ app.include_router(rrm.router)
 app.include_router(report.router)
 app.include_router(pseudonymize.router)
 app.include_router(pcap.router)
+app.include_router(features_router.router)
 
 
 @app.get("/health")

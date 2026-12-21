@@ -8,6 +8,7 @@ import { fetchSnapshotSites, fetchSnapshotDbs, SnapshotSite, SnapshotDbMeta } fr
 import { toLocalString } from "@/lib/time";
 import { useTimezone } from "@/app/providers";
 import FloorMapTab from "@/app/components/FloorMapTab";
+import { FeatureDisabledPanel, useFeatures } from "@/app/components/FeaturesContext";
 import { useMask } from "@/app/providers";
 import { FLOOR_MAP_BLOCKED_TITLE } from "@/lib/mask";
 
@@ -15,6 +16,8 @@ const TABS = ["Site Overview", "Floor Map"] as const;
 type TabName = typeof TABS[number];
 
 export default function SnapshotSitePage({ params }: { params: { slot: string } }) {
+  const { isEnabled } = useFeatures();
+  const isFloorMapEnabled = isEnabled("floormap");
   const slot = Number(params.slot);
   const { timezone } = useTimezone();
   const { masked } = useMask();
@@ -142,7 +145,8 @@ export default function SnapshotSitePage({ params }: { params: { slot: string } 
       )}
 
       {activeTab === "Floor Map" && (
-        <FloorMapTab snapshotSlot={slot} />
+        // スナップショットの Floor Map も Floor Map 機能の一部（無効なら API も拒否される）
+        isFloorMapEnabled ? <FloorMapTab snapshotSlot={slot} /> : <FeatureDisabledPanel id="floormap" />
       )}
     </main>
   );

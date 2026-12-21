@@ -18,9 +18,13 @@ import {
   getSettingsKey, maskedSettingsKey, setSettingsKey, SETTINGS_KEY_EVENT,
 } from "@/lib/settingsKey";
 import {
-  HomeTab, NAV_COLLAPSED_KEY, NAV_ITEMS, NavItem, activeNavId, isNavItemEnabled,
+  HomeTab, NAV_COLLAPSED_KEY, NAV_ITEMS, NavItem, activeNavId, isNavItemEnabled, resolveHomeTab,
 } from "@/lib/nav";
+import { featureForPath, homeFallback, visibleFeatureIds } from "@/lib/features";
 import Dropdown from "./Dropdown";
+import {
+  AllDisabledPanel, FeatureDisabledPanel, FeatureSwitch, featureLabelKey, NoPastDataNotice, useFeatures,
+} from "./FeaturesContext";
 import PollNowButton from "./PollNowButton";
 import SaveNowButton from "./SaveNowButton";
 import SettingsButton, { SettingsModal } from "./SettingsModal";
@@ -232,6 +236,7 @@ function SettingsKeyRow({ compact, onExpand }: { compact: boolean; onExpand: () 
 function SidebarSettings({ compact, onExpand }: { compact: boolean; onExpand: () => void }) {
   const { t, lang, setLang } = useI18n();
   const { masked, toggle: toggleMask } = useMask();
+  const { adminEnabled } = useFeatures();
   const [dark, toggleTheme] = useTheme();
 
   const themeRef = useChangeEvent(toggleTheme);
@@ -296,7 +301,8 @@ function SidebarSettings({ compact, onExpand }: { compact: boolean; onExpand: ()
           />
         }
       />
-      <SettingsKeyRow compact={compact} onExpand={onExpand} />
+      {/* 管理パスワードの欄は、管理パスワードが有効（SETTINGS_SECRET_ENABLED=true）なときだけ出す */}
+      {adminEnabled && <SettingsKeyRow compact={compact} onExpand={onExpand} />}
     </div>
   );
 }
@@ -308,7 +314,9 @@ function SidebarSettings({ compact, onExpand }: { compact: boolean; onExpand: ()
  * 赤は Radio Stuck Check のページを開くと消える（ページ側が localStorage に「見た」印を付けてイベントを出す）。
  */
 function useRadioLoopBadge(): NavBadge {
-  const { data } = useSWR("rc-loops-status", fetchLoopsStatus, {
+  // Radio Stuck Check が無効なら問い合わせない（API も拒否される）
+  const { isEnabled } = useFeatures();
+  const { data } = useSWR(isEnabled("radiocheck") ? "rc-loops-status" : null, fetchLoopsStatus, {
     refreshInterval: 15000, shouldRetryOnError: false,
   });
   const [acked, setAcked] = useState<string | null>(null);
@@ -328,13 +336,17 @@ function useRadioLoopBadge(): NavBadge {
 }
 
 function NavRail({
-  compact, onNavigate,
+  compact, onNavigate, onOpenSettings,
 }: {
   compact: boolean;
   onNavigate: () => void;
+  onOpenSettings: () => void;
 }) {
   const { t } = useI18n();
   const { masked } = useMask();
+  const { enabled, loaded: featuresLoaded } = useFeatures();
+  // 有効な機能だけを出す（51番）。状態を読み込むまでは何も出さない（無効の項目が一瞬出ないように）
+  const items = featuresLoaded ? visibleFeatureIds(NAV_ITEMS, enabled) : [];
   const pathname = usePathname();
   const router = useRouter();
   const { homeTab, setHomeTab } = useShell();
@@ -356,9 +368,29 @@ function NavRail({
     onNavigate();
   };
 
+  if (featuresLoaded && items.length === 0) {
+    // すべて無効: 設定への案内
+    return (
+      <div className="app-rail px-3 py-4 text-xs" data-nav-empty="" style={{ color: "var(--text-muted)" }}>
+        {compact ? (
+          <m3e-icon-button title={t("features.navEmpty")} aria-label={t("features.openSettings")} onClick={onOpenSettings}>
+            <m3e-icon name="settings" />
+          </m3e-icon-button>
+        ) : (
+          <>
+            <p className="mb-2">{t("features.navEmpty")}</p>
+            <button type="button" onClick={onOpenSettings} className="underline" style={{ color: "var(--cyan)" }}>
+              {t("features.openSettings")}
+            </button>
+          </>
+        )}
+      </div>
+    );
+  }
+
   return (
     <m3e-nav-rail mode={compact ? "compact" : "expanded"} aria-label={t("nav.ariaLabel")} class="app-rail">
-      {NAV_ITEMS.map((item) => {
+      {items.map((item) => {
         const enabled = isNavItemEnabled(item, masked);
         const label = t(item.labelKey);
         const reason = !enabled && item.blockedReasonKey ? t(item.blockedReasonKey) : undefined;
@@ -422,6 +454,63 @@ export default function AppShell({
   const [homeTab, setHomeTab] = useState<HomeTab>("overview");
   const floorMapRows = useRef<(() => FloorMapSaveRow[] | null) | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const router = useRouter();
+  const { masked, ready: maskReady } = useMask();
+  const {
+    loaded: featuresLoaded, error: featuresError, enabled, isEnabled, collectionActive,
+  } = useFeatures();
+  const [featureError, setFeatureError] = useState<string | null>(null);
+  // トップページは ?tab= で Site Overview / Floor Map が決まる。読む前に「無効」と判定しないよう、読んだかを持つ
+  const [homeResolved, setHomeResolved] = useState(false);
+
+  useEffect(() => {
+    if (pathname !== "/") { setHomeResolved(false); return; }
+    if (!maskReady) return;
+    const requested = new URLSearchParams(window.location.search).get("tab");
+    setHomeTab(resolveHomeTab(requested, masked));
+    setHomeResolved(true);
+  }, [pathname, maskReady, masked]);
+
+  const currentFeature = featureForPath(pathname, homeTab);
+  const decided = featuresLoaded && (pathname !== "/" || homeResolved);
+  // トップページ（Site Overview）が無効で、ほかに有効な機能があればそちらへ移る
+  const homeRedirect = decided && pathname === "/" && homeTab === "overview" && !isEnabled("overview")
+    ? homeFallback(NAV_ITEMS, enabled) : null;
+
+  useEffect(() => {
+    if (!homeRedirect) return;
+    if (homeRedirect === "/?tab=floormap") {
+      setHomeTab("floormap");
+      window.history.replaceState(null, "", homeRedirect);
+    } else {
+      router.replace(homeRedirect);
+    }
+  }, [homeRedirect, router]);
+
+  useEffect(() => { setFeatureError(null); }, [currentFeature]);
+
+  let content: ReactNode = children;
+  if (!featuresLoaded) {
+    // 状態を読めないとき（バックエンドに届かない等）は従来どおり画面を出す。読み込み中は出さない
+    content = featuresError ? children : null;
+  } else if (!decided || homeRedirect) {
+    content = null;
+  } else if (pathname === "/" && enabled.size === 0) {
+    content = <AllDisabledPanel onOpenSettings={() => setModal("settings")} />;
+  } else if (currentFeature && !isEnabled(currentFeature)) {
+    content = <FeatureDisabledPanel id={currentFeature} />;
+  } else if (currentFeature) {
+    content = (
+      <>
+        <div className="px-6 pt-4"><NoPastDataNotice id={currentFeature} /></div>
+        {children}
+      </>
+    );
+  }
+
+  const canPoll = collectionActive("ap_stats");
+  const canSave = collectionActive("ap_metrics_log");
+  const canSnapshot = isEnabled("overview") || isEnabled("floormap");
 
   useEffect(() => {
     registerM3e();
@@ -511,7 +600,11 @@ export default function AppShell({
               </Link>
             )}
           </div>
-          <NavRail compact={compact} onNavigate={() => setDrawerOpen(false)} />
+          <NavRail
+            compact={compact}
+            onNavigate={() => setDrawerOpen(false)}
+            onOpenSettings={() => { setDrawerOpen(false); setModal("settings"); }}
+          />
           <SidebarSettings compact={compact} onExpand={() => { if (collapsed) toggleCollapsed(); }} />
         </aside>
 
@@ -530,6 +623,20 @@ export default function AppShell({
                 </m3e-icon-button>
               )}
               {narrow && <span className="app-topbar-title">{t("app.title")}</span>}
+              {/* 見出しの有効・無効スイッチ（51番）。今の画面の機能を切り替える */}
+              {featuresLoaded && decided && currentFeature && (
+                <div className="flex items-center gap-2 mr-auto pl-2 min-w-0" data-topbar-feature={currentFeature}>
+                  <span className="text-sm font-bold truncate" style={{ color: "var(--text-primary)" }}>
+                    {t(featureLabelKey(currentFeature))}
+                  </span>
+                  <FeatureSwitch id={currentFeature} onError={setFeatureError} />
+                  {featureError && (
+                    <span role="alert" className="text-xs truncate" style={{ color: "var(--red)" }} title={featureError}>
+                      {featureError}
+                    </span>
+                  )}
+                </div>
+              )}
               <div className="app-topbar-actions">
                 <m3e-button
                   variant="text"
@@ -540,19 +647,28 @@ export default function AppShell({
                   <m3e-icon slot="icon" name="refresh" />
                   {t("shell.refresh")}
                 </m3e-button>
-                <Dropdown label={t("shell.run")} icon={<Play className="w-4 h-4" />}>
-                  {(close) => (
-                    <>
-                      <PollNowButton asMenuItem onSuccess={() => { void mutate(() => true); }} />
-                      <SaveNowButton asMenuItem getFloorMapRows={() => floorMapRows.current?.() ?? null} />
-                      <SnapshotButton asMenuItem onOpen={() => { close(); setModal("snapshot"); }} />
-                    </>
-                  )}
-                </Dropdown>
+                {/* 手動実行は、その収集・機能が有効なときだけ出す（無効なら API も拒否される） */}
+                {(canPoll || canSave || canSnapshot) && (
+                  <Dropdown label={t("shell.run")} icon={<Play className="w-4 h-4" />}>
+                    {(close) => (
+                      <>
+                        {canPoll && <PollNowButton asMenuItem onSuccess={() => { void mutate(() => true); }} />}
+                        {canSave && (
+                          <SaveNowButton
+                            asMenuItem
+                            getFloorMapRows={() => (collectionActive("floormap_log") ? floorMapRows.current?.() ?? null : null)}
+                          />
+                        )}
+                        {canSnapshot && <SnapshotButton asMenuItem onOpen={() => { close(); setModal("snapshot"); }} />}
+                      </>
+                    )}
+                  </Dropdown>
+                )}
                 <Dropdown ariaLabel={t("shell.settings")} icon={<Settings className="w-4 h-4" />}>
                   {(close) => (
                     <>
                       <SettingsButton asMenuItem onOpen={() => { close(); setModal("settings"); }} />
+                      {isEnabled("overview") && (
                       <Link
                         href="/tags"
                         role="menuitem"
@@ -565,13 +681,14 @@ export default function AppShell({
                         <TagIcon className="w-4 h-4" />
                         {t("shell.tags")}
                       </Link>
+                      )}
                     </>
                   )}
                 </Dropdown>
               </div>
             </div>
           </div>
-          <div className="app-content">{children}</div>
+          <div className="app-content">{content}</div>
         </div>
       </div>
       {/* モーダルはドロップダウンの外で持つ（メニューを閉じても消えないように。描画は ModalShell が body へ） */}

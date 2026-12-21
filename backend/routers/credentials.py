@@ -4,11 +4,14 @@ import os
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+import admin_auth
+from admin_auth import require_admin
 from database import get_db
+import features
 from models import (
     ApMetrics,
     AppSettings,
@@ -29,14 +32,8 @@ logger = logging.getLogger(__name__)
 LOGS_DIR = "/app/data/logs"
 SNAPSHOTS_DIR = "/app/data/snapshots"
 
-# If SETTINGS_SECRET is set, mutating /api/credentials endpoints require X-Settings-Key header.
-# Leave empty to disable the guard (suitable for local-only deployments).
-_settings_secret: str = os.getenv("SETTINGS_SECRET", "")
-
-
-def _check_settings_key(x_settings_key: str = Header(default="")) -> None:
-    if _settings_secret and x_settings_key != _settings_secret:
-        raise HTTPException(status_code=401, detail="Invalid or missing X-Settings-Key header")
+# 書き込み操作の認可は admin_auth.require_admin に統一した（51番）。
+# SETTINGS_SECRET_ENABLED=true のときだけ X-Settings-Key が要る（SETTINGS_SECRET が空なら拒否）。
 
 
 def _validate_base_url(url: str) -> str:
@@ -113,11 +110,11 @@ async def list_credentials(db: Session = Depends(get_db)) -> dict[str, Any]:
     creds = db.query(Credentials).order_by(Credentials.id.asc()).all()
     return {
         "items": [_serialize(c) for c in creds],
-        "secret_required": bool(_settings_secret),
+        "secret_required": admin_auth.is_enabled(),
     }
 
 
-@router.post("/api/credentials", dependencies=[Depends(_check_settings_key)])
+@router.post("/api/credentials", dependencies=[Depends(require_admin)])
 async def create_credential(
     body: CredentialCreate, db: Session = Depends(get_db)
 ) -> dict[str, Any]:
@@ -137,7 +134,7 @@ async def create_credential(
     return _serialize(cred)
 
 
-@router.put("/api/credentials/{cred_id}", dependencies=[Depends(_check_settings_key)])
+@router.put("/api/credentials/{cred_id}", dependencies=[Depends(require_admin)])
 async def update_credential(
     cred_id: int, body: CredentialUpdate, db: Session = Depends(get_db)
 ) -> dict[str, Any]:
@@ -159,7 +156,7 @@ async def update_credential(
     return _serialize(cred)
 
 
-@router.delete("/api/credentials/{cred_id}", dependencies=[Depends(_check_settings_key)])
+@router.delete("/api/credentials/{cred_id}", dependencies=[Depends(require_admin)])
 async def delete_credential(cred_id: int, db: Session = Depends(get_db)) -> dict[str, Any]:
     cred = db.query(Credentials).filter(Credentials.id == cred_id).first()
     if cred is None:
@@ -171,7 +168,7 @@ async def delete_credential(cred_id: int, db: Session = Depends(get_db)) -> dict
     return {"status": "ok", "deleted": cred_id}
 
 
-@router.post("/api/credentials/{cred_id}/activate", dependencies=[Depends(_check_settings_key)])
+@router.post("/api/credentials/{cred_id}/activate", dependencies=[Depends(require_admin)])
 async def activate_credential(
     cred_id: int, body: ActivateBody, db: Session = Depends(get_db)
 ) -> dict[str, Any]:
@@ -226,7 +223,8 @@ async def activate_credential(
         # 8. ポーリングスケジューラーを再開
         scheduler.resume()
 
-    # 新環境で即時ポーリング（バックグラウンド実行）
-    asyncio.create_task(poll_all_sites())
+    # 新環境で即時ポーリング（バックグラウンド実行）。AP の統計を使う機能が 1 つも有効でなければ呼ばない
+    if features.collection_active("ap_stats"):
+        asyncio.create_task(poll_all_sites())
     logger.info(f"[ACTIVATE] Switched to '{cred.name}' (id={cred.id})")
     return {"status": "ok", "activated": cred.name}

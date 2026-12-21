@@ -59,6 +59,7 @@ import {
   verdictKey,
 } from "@/lib/radioLoop";
 import { getSettingsKey, SETTINGS_KEY_EVENT } from "@/lib/settingsKey";
+import { useFeatures } from "@/app/components/FeaturesContext";
 import { toLocalString } from "@/lib/time";
 
 type TFn = (key: string, params?: Record<string, string | number>) => string;
@@ -155,6 +156,8 @@ function LoopForm({
 }) {
   const { t } = useI18n();
   const keyPresent = useSettingsKeyPresent();
+  // 管理パスワードが無効（SETTINGS_SECRET_ENABLED が true でない）ならキーは要らない（51番）
+  const { adminEnabled } = useFeatures();
   const [siteId, setSiteId] = useState("");
   const [hours, setHours] = useState(LOOP_HOURS_DEFAULT);
   const [maxCycles, setMaxCycles] = useState("");
@@ -168,7 +171,7 @@ function LoopForm({
   const site = sites.find((s) => s.id === siteId);
   const form = validateLoopForm({ hours, maxCycles });
   const blockers: string[] = [];
-  if (!keyPresent) blockers.push(t("pcap.block.noKey"));
+  if (adminEnabled && !keyPresent) blockers.push(t("pcap.block.noKey"));
   if (running) blockers.push(t("rc.block.running"));
   if (siteId && busySiteIds.includes(siteId)) blockers.push(t("rc.block.captureRunning"));
   if (!siteId) blockers.push(t("pcap.block.noSite"));

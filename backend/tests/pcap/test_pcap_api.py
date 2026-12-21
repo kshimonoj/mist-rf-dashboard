@@ -36,9 +36,10 @@ def client(pcap_db, tmp_path, monkeypatch):
         return holder["api"] if real is not None else None
     monkeypatch.setattr(api_mod, "api_factory", factory)
     monkeypatch.setattr("pcap.runner.URL_POLL_SECONDS", 0)
-    # 書き込み操作は SETTINGS_SECRET が必須（fail-closed）。既定ではテスト用の値を設定して送る
-    import routers.credentials as cred
+    # 管理パスワードを有効（SETTINGS_SECRET_ENABLED=true）にし、テスト用の値を設定して送る
+    import admin_auth as cred
     monkeypatch.setattr(cred, "_settings_secret", SETTINGS_KEY)
+    monkeypatch.setattr(cred, "_enabled", True)  # SETTINGS_SECRET_ENABLED=true
     app = FastAPI()
     app.include_router(api_mod.router)
     with TestClient(app, headers={"X-Settings-Key": SETTINGS_KEY}) as c:
@@ -168,8 +169,8 @@ def test_write_and_file_endpoints_require_settings_key_when_configured(client):
 
 
 def test_write_endpoints_fail_closed_without_settings_secret(client, monkeypatch):
-    """SETTINGS_SECRET が未設定なら、ヘッダの有無によらず pcap の書き込み操作を 403 で拒否する。"""
-    import routers.credentials as cred
+    """管理パスワードが有効で SETTINGS_SECRET が未設定なら、ヘッダの有無によらず pcap の書き込み操作を 403 で拒否する。"""
+    import admin_auth as cred
     c, fake = client
     rid = "0" * 32
     for secret, hdr in (("", {}), ("", {"X-Settings-Key": ""}), ("", {"X-Settings-Key": SETTINGS_KEY}),
@@ -187,9 +188,12 @@ def test_write_endpoints_fail_closed_without_settings_secret(client, monkeypatch
             assert "SETTINGS_SECRET" in r.json()["detail"]
     monkeypatch.setattr(cred, "_settings_secret", "")
     assert not [x for x in fake.calls if x[0] in ("POST", "DELETE")]  # Mist には何も送っていない
-    # 読み取り系とファイル取得は従来どおり（未設定ならキー不要）
+    # 読み取り系はキー不要。ファイル取得は有効なら fail-closed
     assert c.get("/api/pcap/runs").status_code == 200
     assert c.get("/api/pcap/capture-token").status_code == 200
+    assert c.get(f"/api/pcap/runs/{rid}/files/22222222-0000-4000-8000-000000000001").status_code == 403
+    # 管理パスワードが無効（フラグ無し）なら、ファイル取得もキー不要
+    monkeypatch.setattr(cred, "_enabled", False)
     assert c.get(f"/api/pcap/runs/{rid}/files/22222222-0000-4000-8000-000000000001").status_code == 404
 
 
@@ -223,7 +227,7 @@ def test_capture_token_rejects_settings_key(client):
 
 def test_settings_key_surrounding_spaces_are_ignored(client, monkeypatch):
     """SETTINGS_SECRET の前後の空白で、正しいキーが常に 401 にならない（strip して比べる）。"""
-    import routers.credentials as cred
+    import admin_auth as cred
     c, _ = client
     monkeypatch.setattr(cred, "_settings_secret", f" {SETTINGS_KEY} ")
     assert c.put("/api/pcap/capture-token", json={"token": TOKEN},
