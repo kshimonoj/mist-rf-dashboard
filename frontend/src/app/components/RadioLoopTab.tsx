@@ -50,7 +50,7 @@ import {
   evidenceOf,
   evidencePickKey,
   formatDuration,
-  formatMac,
+  formatMacLabel,
   formatSignal,
   microSuffix,
   isLoopActive,
@@ -360,9 +360,9 @@ function EvidenceView({ e, cycle, loading, failed }: { e: LoopEvidence | undefin
     [t("rc.ev.time"), `${toLocalString(e.ts, timezone)}${microSuffix(e.ts_us)}`],
     [t("rc.ev.direction"), t(`rc.ev.dir.${dir}`)],
     [t("rc.ev.frame"), e.frame_kind ?? "-"],
-    [t("rc.ev.src"), formatMac(e.src_mac)],
-    [t("rc.ev.dst"), formatMac(e.dst_mac)],
-    [t("rc.ev.bssid"), formatMac(e.bssid)],
+    [t("rc.ev.src"), formatMacLabel(e.src_mac, t)],
+    [t("rc.ev.dst"), formatMacLabel(e.dst_mac, t)],
+    [t("rc.ev.bssid"), formatMacLabel(e.bssid, t)],
     [t("rc.ev.freq"), e.freq_mhz == null ? "-" : `${e.freq_mhz} MHz${e.channel == null ? "" : ` / ch ${e.channel}`}`],
     [t("rc.ev.signal"), formatSignal(e.signal_dbm)],
     [t("rc.ev.retry"), t(e.retry ? "rc.ev.retry.yes" : "rc.ev.retry.no")],
@@ -728,6 +728,7 @@ function CycleDetails({ loop }: { loop: LoopDetail }) {
                     <DownloadLink
                       key={`${f.run_id}-${f.capture_id}`}
                       href={getPcapFileUrl(f.run_id, f.capture_id)}
+                      auth
                       download
                       className="underline"
                       style={{ color: "var(--cyan)" }}
@@ -754,7 +755,7 @@ function LatestPassDownload({ loop }: { loop: LoopDetail }) {
   return (
     <div className="text-xs">
       {cycle ? (
-        <DownloadLink href={getLatestPassUrl(loop.loop_id)} download className="underline" style={{ color: "var(--cyan)" }}>
+        <DownloadLink href={getLatestPassUrl(loop.loop_id)} auth download className="underline" style={{ color: "var(--cyan)" }}>
           {t("rc.latestPass.download")}{t("rc.latestPass.cycle", { n: cycle.cycle })}
         </DownloadLink>
       ) : (

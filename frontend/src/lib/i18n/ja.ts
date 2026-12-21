@@ -46,6 +46,7 @@ export const ja: Readonly<Record<string, string>> = {
   "mask.disableTitle": "マスクを解除する（実名が表示されます）",
   "mask.floorMapBlocked": "マスク中は表示できません（背景画像は匿名化できません）",
   "mask.reportBlocked": "マスク中はレポートを作成できません（レポートはサーバ側で実データから組み立てるため）",
+  "download.failed": "ダウンロードに失敗しました",
   "mask.downloadDisabled": "マスク中はダウンロードできません",
 
   // ── 共通 ──
@@ -879,6 +880,8 @@ export const ja: Readonly<Record<string, string>> = {
   "rc.ev.dir.unknown": "不明",
   "rc.ev.frame": "フレーム",
   "rc.ev.src": "送信元",
+  "mac.broadcast": "ブロードキャスト",
+  "mac.multicast": "マルチキャスト",
   "rc.ev.dst": "宛先",
   "rc.ev.bssid": "BSSID",
   "rc.ev.freq": "周波数 / チャネル",

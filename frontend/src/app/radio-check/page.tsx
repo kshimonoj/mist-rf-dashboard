@@ -802,6 +802,7 @@ function ResultView({ run }: { run: PcapRunInfo }) {
           <DownloadLink
             key={g.index}
             href={getPcapFileUrl(run.run_id, g.capture_id as string)}
+            auth
             className="underline"
             style={{ color: "var(--cyan)" }}
             title={t("pcap.download")}

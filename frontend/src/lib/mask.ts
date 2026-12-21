@@ -327,11 +327,30 @@ function isMaskedMac(value: string): boolean {
   return value.replace(MAC_SEP, "").toLowerCase().startsWith("02f");
 }
 
-function maskMac(raw: string): string {
+/**
+ * MAC の種別。`ff:ff:ff:ff:ff:ff` = broadcast、先頭オクテットの最下位ビットが 1 = multicast、
+ * それ以外 = unicast、MAC の形でなければ null。
+ * グループアドレス（broadcast / multicast）は個々の機器の MAC ではなく（送信元には現れず）、
+ * 機器を特定できないのでマスクしない。実機の MAC（unicast）は従来どおりマスクする。
+ */
+export type MacClass = "broadcast" | "multicast" | "unicast";
+export function classifyMac(raw: string | null | undefined): MacClass | null {
+  if (!raw) return null;
+  const hex = raw.trim().replace(MAC_SEP, "");
+  if (!MAC_HEX.test(hex)) return null;
+  if (hex.toLowerCase() === "ffffffffffff") return "broadcast";
+  return (parseInt(hex.slice(0, 2), 16) & 1) === 1 ? "multicast" : "unicast";
+}
+
+function maskMac(raw: string, allowGroup = false): string {
   const trimmed = raw.trim();
   const hex = trimmed.replace(MAC_SEP, "");
   if (!MAC_HEX.test(hex)) return maskNamed("apName", trimmed); // MAC の形でなければ名前として扱う
   if (isMaskedMac(trimmed)) return trimmed;
+  const cls = classifyMac(trimmed);
+  // グループアドレスは機器を特定しないので素通しにする。ただし MAC 専用の欄（allowGroup）と、
+  // 区切り付きの MAC 表記に限る。12 桁の 16 進だけのホスト名・ID（先頭ビットが 1 になりうる）は従来どおりマスク
+  if (allowGroup && (cls === "broadcast" || cls === "multicast")) return raw;
   const idx = slotFor("mac", hex.toLowerCase());
   if (idx === 0) return raw;
   const flat = "02f" + idx.toString(16).padStart(9, "0");
@@ -454,7 +473,7 @@ export function scrubText(raw: string): string {
   for (const [real, masked] of literalsSorted()) {
     if (out.indexOf(real) >= 0) out = out.split(real).join(masked);
   }
-  out = out.replace(MAC_IN_TEXT, (m) => (isMaskedMac(m) ? m : maskMac(m)));
+  out = out.replace(MAC_IN_TEXT, (m) => (isMaskedMac(m) ? m : maskMac(m, true)));
   out = out.replace(IPV4_IN_TEXT, (m) => (isDocIp(m) ? m : maskIp(m)));
   return out;
 }
@@ -599,7 +618,7 @@ export function maskScalar(kind: MaskKind, raw: string): string {
     case "address":
       return DEMO_ADDRESS;
     case "mac":
-      return maskMac(raw);
+      return maskMac(raw, true);
     case "ip":
       return maskIp(raw);
     case "serial":

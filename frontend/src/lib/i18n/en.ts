@@ -45,6 +45,7 @@ export const en: Readonly<Record<string, string>> = {
   "mask.disableTitle": "Turn off the mask (real names will be shown)",
   "mask.floorMapBlocked": "Not available while masked (background images cannot be anonymized)",
   "mask.reportBlocked": "Reports cannot be created while masked (the server builds them from real data)",
+  "download.failed": "Download failed",
   "mask.downloadDisabled": "Downloads are disabled while masked",
 
   // ── common ──
@@ -878,6 +879,8 @@ export const en: Readonly<Record<string, string>> = {
   "rc.ev.dir.unknown": "Unknown",
   "rc.ev.frame": "Frame",
   "rc.ev.src": "Source",
+  "mac.broadcast": "Broadcast",
+  "mac.multicast": "Multicast",
   "rc.ev.dst": "Destination",
   "rc.ev.bssid": "BSSID",
   "rc.ev.freq": "Frequency / channel",

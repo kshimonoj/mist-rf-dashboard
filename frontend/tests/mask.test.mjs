@@ -24,6 +24,7 @@ import {
   downloadsDisabled,
   floorMapBlocked,
   prefetchForMask,
+  classifyMac,
 } from "../src/lib/mask.ts";
 
 /** 各テストを独立したレジストリで始める（採番の持ち越しを避ける） */
@@ -583,4 +584,53 @@ test("再起動ループの証拠は、送信元・宛先・BSSID・AP 名・聞
   assert.equal(e.ap_name, out.cycles[0].counts[0].ap_name);
   assert.deepEqual([e.frame_kind, e.signal_dbm, e.ts_us, e.channel, e.kind], ["beacon", -60, 1_700_000_000_123_456, 36, "beacon_check"]);
   setMaskEnabled(false);
+});
+
+// ---------------------------------------------------------------------------
+// ブロードキャスト / マルチキャスト / ユニキャスト（53番）
+// ---------------------------------------------------------------------------
+
+test("MAC の種別: broadcast / multicast / unicast / 非 MAC", () => {
+  assert.equal(classifyMac("ff:ff:ff:ff:ff:ff"), "broadcast");
+  assert.equal(classifyMac("FFFFFFFFFFFF"), "broadcast");
+  assert.equal(classifyMac("01:00:5e:00:00:fb"), "multicast");
+  assert.equal(classifyMac("333300000001"), "multicast");
+  assert.equal(classifyMac("aa:bb:cc:dd:ee:01"), "unicast");
+  assert.equal(classifyMac("02:f0:00:00:00:01"), "unicast");
+  assert.equal(classifyMac("not-a-mac"), null);
+  assert.equal(classifyMac(null), null);
+});
+
+test("ブロードキャスト・マルチキャストはマスクしない（どの経路でも）", () => {
+  setMaskEnabled(true);
+  const out = maskPayload({ dst_mac: "ffffffffffff", src_mac: "aabbccddee01", bssid: "01005e0000fb" });
+  assert.equal(out.dst_mac, "ffffffffffff");
+  assert.equal(out.bssid, "01005e0000fb");
+  assert.match(out.src_mac, /^02f/); // ユニキャストは従来どおり仮名
+  assert.notEqual(out.src_mac, "aabbccddee01");
+  assert.equal(maskScalar("mac", "FF:FF:FF:FF:FF:FF"), "FF:FF:FF:FF:FF:FF");
+  assert.equal(maskScalar("mac", "01:00:5e:00:00:fb"), "01:00:5e:00:00:fb");
+  assert.notEqual(maskScalar("mac", "aa:bb:cc:dd:ee:01"), "aa:bb:cc:dd:ee:01");
+  // MAC 以外の欄（名前・ID）に 12 桁の 16 進が来ても、先頭ビットが 1 でも素通しにしない
+  assert.notEqual(maskScalar("clientName", "a1b2c3d4e5f6"), "a1b2c3d4e5f6");
+  assert.notEqual(maskScalar("apName", "3fb2c3d4e5f6"), "3fb2c3d4e5f6");
+  // 自由文の中でも同じ
+  const txt = scrubText("dst ff:ff:ff:ff:ff:ff from aa:bb:cc:dd:ee:02");
+  assert.ok(txt.includes("ff:ff:ff:ff:ff:ff"));
+  assert.ok(!txt.includes("aa:bb:cc:dd:ee:02"));
+});
+
+test("宛先の表示ラベル（ja / en）", async () => {
+  const { formatMacLabel } = await import("../src/lib/radioLoop.ts");
+  const { ja } = await import("../src/lib/i18n/ja.ts");
+  const { en } = await import("../src/lib/i18n/en.ts");
+  const tj = (k) => ja[k];
+  const te = (k) => en[k];
+  assert.equal(formatMacLabel("ffffffffffff", tj), "ブロードキャスト");
+  assert.equal(formatMacLabel("ffffffffffff", te), "Broadcast");
+  assert.equal(formatMacLabel("01005e0000fb", tj), "マルチキャスト 01:00:5e:00:00:fb");
+  assert.equal(formatMacLabel("01005e0000fb", te), "Multicast 01:00:5e:00:00:fb");
+  assert.equal(formatMacLabel("02f000000001", tj), "02:f0:00:00:00:01");
+  assert.equal(formatMacLabel("aabbccddee01", tj), "aa:bb:cc:dd:ee:01");
+  assert.equal(formatMacLabel(null, tj), "-");
 });

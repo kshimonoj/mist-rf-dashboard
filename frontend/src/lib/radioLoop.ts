@@ -265,6 +265,22 @@ export function formatMac(mac: string | null | undefined): string {
   return /^[0-9a-fA-F]{12}$/.test(mac) ? mac.match(/../g)!.join(":") : mac;
 }
 
+/**
+ * 宛先などの MAC の表示。broadcast は「ブロードキャスト」、multicast は「マルチキャスト + MAC」にする
+ * （マスクの対象外のアドレス。classifyMac と同じ判定）。それ以外は formatMac と同じ。
+ * `t` は i18n の翻訳関数。
+ */
+export function formatMacLabel(
+  mac: string | null | undefined,
+  t: (key: string) => string,
+): string {
+  const shown = formatMac(mac);
+  const hex = (mac ?? "").trim().replace(/[:.-]/g, "").toLowerCase();
+  if (!/^[0-9a-f]{12}$/.test(hex)) return shown;
+  if (hex === "ffffffffffff") return t("mac.broadcast");
+  return (parseInt(hex.slice(0, 2), 16) & 1) === 1 ? `${t("mac.multicast")} ${shown}` : shown;
+}
+
 export function formatSignal(dbm: number | null | undefined): string {
   return typeof dbm === "number" && Number.isFinite(dbm) ? `${dbm} dBm` : "-";
 }
