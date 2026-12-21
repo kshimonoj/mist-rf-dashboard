@@ -197,7 +197,7 @@ def migrate_db():
             for tbl, cols in (
                 ("pcap_loops", [("max_unmeasured", "INTEGER")]),
                 ("pcap_loop_cycles", [("retries", "INTEGER DEFAULT 0"), ("capture_redone", "INTEGER DEFAULT 0"),
-                                      ("resent_detail", "TEXT")]),
+                                      ("resent_detail", "TEXT"), ("latest_pass_kept", "INTEGER DEFAULT 0")]),
             ):
                 result = conn.execute(text(
                     f"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='{tbl}'"

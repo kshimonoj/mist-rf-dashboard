@@ -243,3 +243,39 @@ export function navBadge(
   if (status.running) return "running";
   return null;
 }
+
+// ---------------------------------------------------------------------------
+// 合格した判定の証拠（52番）
+// ---------------------------------------------------------------------------
+
+export const EVIDENCE_KINDS = ["capture", "recapture", "beacon_check", "none"] as const;
+export const EVIDENCE_PICKS = ["tx", "rx", "beacon"] as const;
+
+export function evidenceKindKey(kind: string | null | undefined): string {
+  return (EVIDENCE_KINDS as readonly string[]).includes(kind ?? "") ? `rc.ev.kind.${kind}` : "rc.ev.kind.unknown";
+}
+
+export function evidencePickKey(pick: string | null | undefined): string | null {
+  return (EVIDENCE_PICKS as readonly string[]).includes(pick ?? "") ? `rc.ev.pick.${pick}` : null;
+}
+
+/** コロンなし 12 桁の 16 進を aa:bb:... にする。マスク後の値（同じ形）も同じ。それ以外はそのまま */
+export function formatMac(mac: string | null | undefined): string {
+  if (!mac) return "-";
+  return /^[0-9a-fA-F]{12}$/.test(mac) ? mac.match(/../g)!.join(":") : mac;
+}
+
+export function formatSignal(dbm: number | null | undefined): string {
+  return typeof dbm === "number" && Number.isFinite(dbm) ? `${dbm} dBm` : "-";
+}
+
+/** マイクロ秒の端数（".123456"）。秒までの表示（toLocalString）に足す */
+export function microSuffix(tsUs: number | null | undefined): string {
+  if (typeof tsUs !== "number" || !Number.isFinite(tsUs)) return "";
+  return "." + String(((tsUs % 1_000_000) + 1_000_000) % 1_000_000).padStart(6, "0");
+}
+
+/** 周回の証拠から、AP の 1 件を探す */
+export function evidenceOf<T extends { ap_mac: string }>(list: T[] | undefined | null, apMac: string): T | undefined {
+  return (list ?? []).find((e) => e.ap_mac === apMac);
+}

@@ -546,3 +546,41 @@ test("RRM の condition_text は対象サイトが落ちる", () => {
   assert.ok(out.condition_text.includes("Site A [site-uuid-1]"));
   assert.ok(out.condition_text.includes("バケット幅=3600 秒"));
 });
+
+// ---------------------------------------------------------------------------
+// 再起動ループの証拠（52番）: パケットの MAC と AP 名がマスクされる
+// ---------------------------------------------------------------------------
+
+test("再起動ループの証拠は、送信元・宛先・BSSID・AP 名・聞き手が仮名になる（実 MAC が残らない）", () => {
+  const real = {
+    src: "0200aabb0001", dst: "0200ccdd0002", bssid: "0200aabb0003", ap: "0200aabb0000", listener: "0200eeff0000",
+  };
+  setMaskEnabled(true);
+  const out = maskResponse({
+    loop_id: "abc",
+    cycles: [{
+      cycle: 1,
+      counts: [{ ap_mac: real.ap, ap_name: "TEST-AP-ONE", count: 1 }],
+      evidence: [{
+        ap_mac: real.ap, ap_name: "TEST-AP-ONE", kind: "beacon_check", pick: "beacon",
+        src_mac: real.src, dst_mac: real.dst, bssid: real.bssid, frame_kind: "beacon", signal_dbm: -60,
+        ts: "2026-12-21T01:02:03.123456Z", ts_us: 1_700_000_000_123_456, freq_mhz: 5180, channel: 36,
+        listeners: [{ ap_mac: real.listener, ap_name: "TEST-AP-TWO" }],
+      }],
+    }],
+  });
+  const e = out.cycles[0].evidence[0];
+  const dump = JSON.stringify(out);
+  for (const v of Object.values(real)) assert.ok(!dump.includes(v), `実 MAC が残っている: ${v}`);
+  assert.ok(!dump.includes("TEST-AP"), "実 AP 名が残っている");
+  assert.match(e.src_mac, /^02f[0-9a-f]{9}$/);
+  assert.match(e.dst_mac, /^02f[0-9a-f]{9}$/);
+  assert.match(e.bssid, /^02f[0-9a-f]{9}$/);
+  assert.match(e.ap_name, /^AP-\d{3}$/);
+  assert.match(e.listeners[0].ap_name, /^AP-\d{3}$/);
+  // 同じ MAC は件数の表と証拠で同じ仮名。意味のある値（種類・信号強度・時刻・チャネル）は変えない
+  assert.equal(e.ap_mac, out.cycles[0].counts[0].ap_mac);
+  assert.equal(e.ap_name, out.cycles[0].counts[0].ap_name);
+  assert.deepEqual([e.frame_kind, e.signal_dbm, e.ts_us, e.channel, e.kind], ["beacon", -60, 1_700_000_000_123_456, 36, "beacon_check"]);
+  setMaskEnabled(false);
+});

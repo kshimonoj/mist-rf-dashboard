@@ -39,7 +39,7 @@ from datetime import timedelta
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
-from . import beacon, store
+from . import beacon, evidence as pev, store
 from .grouping import Group, make_groups
 from .mist_api import DEVICE_ID_RE, MistCaptureApi, is_running, is_transient_code, redact_secret_urls
 from .radios import ROLE_TARGET, Radio, norm_mac, radios_from_ap_stats
@@ -542,6 +542,37 @@ class LoopRunner:
     def _child_wait(self, seconds: float) -> bool:
         return self.wait(seconds)
 
+    @staticmethod
+    def _radio_count(child: CaptureRunner, m: str):
+        """キャプチャの集計から、AP の 5GHz の無線（対象）の RadioCount を返す（未計測なら None）。"""
+        for st in child.states:
+            if st.counts is not None and f"{m}/band_5" in st.counts.counts:
+                return st.counts.counts[f"{m}/band_5"]
+        return None
+
+    def _save_evidence(self, n: int, items: dict[str, dict[str, Any]]) -> None:
+        """周回の証拠を保存する。記録の失敗で本処理（判定・停止）を止めない。"""
+        try:
+            pev.save(self.loop_id, n, [items[m] for m in sorted(items)])
+        except Exception:  # noqa: BLE001
+            logger.exception("radio-check: could not save evidence")
+
+    def _supersede_latest_pass(self, keep_cycle_id: int) -> None:
+        """前の「最新の合格周回」の pcapng を消す（次の合格周回で上書きする）。確認不可で残した周回は消さない。"""
+        from models import PcapLoopCycle
+        db = store.session()
+        try:
+            olds = [(c.id, c.files_kept, store.cycle_run_ids(c)) for c in db.query(PcapLoopCycle).filter(
+                PcapLoopCycle.loop_id == self.loop_id, PcapLoopCycle.latest_pass_kept == 1,
+                PcapLoopCycle.id != keep_cycle_id).all()]
+        finally:
+            db.close()
+        for cid, kept, rids in olds:
+            if not kept:
+                for r in rids:
+                    store.delete_run_files(r, self.pcap_dir)
+            update_cycle(cid, latest_pass_kept=0)
+
     def _set_child(self, child: Optional[CaptureRunner]) -> None:
         with self._child_lock:
             self._child = child
@@ -594,6 +625,7 @@ class LoopRunner:
         with self._retry_lock:
             self._cycle_id, self._cycle_retries = cycle_id, 0
         run_ids: list[str] = []
+        evid: dict[str, dict[str, Any]] = {}  # AP ごとの証拠（52番）。周回の終わり・停止のときに保存する
         had_zero = False  # 本キャプチャで 0 件の AP があった（再キャプチャが未計測になっても、この証拠は残す）
         try:
             self._check_cancel()
@@ -652,6 +684,9 @@ class LoopRunner:
                 update_cycle(cycle_id, pcap_run_id=r)
             rid, counts, _child = self._capture_with_redo(radios, CAPTURE_MAX_SECONDS, on_created=_main_created)
             target_macs = sorted(channels)
+            for m in target_macs:
+                if counts.get(m):
+                    evid[m] = pev.from_count(m, names.get(m, ""), pev.KIND_CAPTURE, self._radio_count(_child, m), rid)
             missing = [m for m in target_macs if counts.get(m, None) is None]
             result = {m: {"ap_name": names.get(m, ""), "channel": channels.get(m),
                           "count": counts.get(m), "recaptured": False, "recapture_count": None}
@@ -676,6 +711,8 @@ class LoopRunner:
                     update_cycle(cycle_id, recaptures_json=store.dumps(recaps))
                 rrid, rcounts, _c = self._capture_with_redo(ap_radios, RECAPTURE_SECONDS, on_created=_re_created)
                 rc = rcounts.get(m)
+                if rc:
+                    evid[m] = pev.from_count(m, names.get(m, ""), pev.KIND_RECAPTURE, self._radio_count(_c, m), rrid)
                 recaps[-1]["count"] = rc
                 result[m]["recaptured"] = True
                 result[m]["recapture_count"] = rc
@@ -700,6 +737,9 @@ class LoopRunner:
                         raise Stop(STATUS_DETECTED, STOP_DETECTED,
                                    {"aps": detected, "cycle": n, "interrupted_by": e.code}) from None
                     raise
+                bpkt = res.pop("evidence_packet", None)
+                if res["result"] == beacon.HEARD:
+                    evid[m] = pev.from_beacon(m, names.get(m, ""), bpkt, res.get("run_id"), res.get("listeners") or [])
                 result[m]["beacon"] = res
                 update_cycle(cycle_id, counts_json=store.dumps(result))
                 if res["result"] == beacon.NOT_HEARD:
@@ -710,23 +750,33 @@ class LoopRunner:
                     update_loop(self.loop_id, detected_json=store.dumps(detected))
                 elif res["result"] == beacon.UNVERIFIABLE:
                     unverifiable = True
+            for m in target_macs:
+                if m not in evid:  # 0 件のまま（検出・確認不可）: 「パケットなし」と記録する
+                    evid[m] = pev.make_item(m, names.get(m, ""), pev.KIND_NONE)
+            self._save_evidence(n, evid)
             update_cycle(cycle_id, capture_ended_at=store.now_utc())
             if detected:
                 update_loop(self.loop_id, detected_json=store.dumps(detected))
                 raise Stop(STATUS_DETECTED, STOP_DETECTED, {"aps": detected, "cycle": n})
 
-            # 合格: 件数は記録したので pcapng は消す。確認不可の AP がある周回は、あとで確かめられるよう残す
-            if not unverifiable:
-                for r in run_ids:
-                    store.delete_run_files(r, self.pcap_dir)
+            # 合格: 件数と証拠は記録した。pcapng は「最新の合格周回」の 1 組だけ残し、前の合格周回の分は消す
+            # （52番）。確認不可の AP がある周回は、あとで確かめられるよう（上書きせず）残す
             update_cycle(cycle_id, status="passed", finished_at=store.now_utc(),
-                         files_kept=1 if unverifiable and run_ids else 0)
+                         files_kept=1 if unverifiable and run_ids else 0,
+                         latest_pass_kept=1 if run_ids else 0)
+            try:
+                if run_ids:  # 残すファイルが無い周回では、前の最新の合格周回を消さない
+                    self._supersede_latest_pass(cycle_id)
+            except Exception:  # noqa: BLE001 - 前の周回のファイルを消せなくても、この周回の合格は変えない
+                logger.exception("radio-check: could not remove the previous passed cycle's files")
             self.cycles_done += 1
             update_loop(self.loop_id, cycles_done=self.cycles_done)
             return "passed"
         except _Unmeasured as e:
             # 通信エラーで結果を取れなかった。検出とは判断せず、記録して次の周回へ進む。
             # 取れたファイルは使えないので消す。ただし本キャプチャで 0 件の AP があった周回は、確かめ直せるよう残す
+            if evid:
+                self._save_evidence(n, evid)
             if not had_zero:
                 for r in run_ids:
                     store.delete_run_files(r, self.pcap_dir)
@@ -734,11 +784,15 @@ class LoopRunner:
                          capture_ended_at=store.now_utc(), files_kept=1 if had_zero and run_ids else 0)
             return CYCLE_UNMEASURED
         except Stop as e:
+            if evid:
+                self._save_evidence(n, evid)  # 止まるまでに分かった AP の証拠は残す
             cyc_status = {STATUS_DETECTED: "detected", STATUS_CANCELLED: "cancelled"}.get(e.status, "failed")
             update_cycle(cycle_id, status=cyc_status, finished_at=store.now_utc(), error=e.code,
                          files_kept=1 if run_ids else 0)
             raise
         except BaseException:
+            if evid:
+                self._save_evidence(n, evid)
             update_cycle(cycle_id, status="failed", finished_at=store.now_utc(), error=STOP_UNEXPECTED,
                          files_kept=1 if run_ids else 0)
             raise

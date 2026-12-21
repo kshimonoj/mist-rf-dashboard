@@ -490,6 +490,9 @@ const KEY_KINDS: Record<string, MaskKind> = {
   mac: "mac",
   ap_mac: "mac",
   bssid: "mac",
+  // 再起動ループの証拠（52番）: パケットの送信元・宛先
+  src_mac: "mac",
+  dst_mac: "mac",
   neighbor_mac: "mac",
   client_mac: "mac",
   // パケットキャプチャ（/api/pcap）: AP の MAC の配列

@@ -167,9 +167,8 @@ class LoopFake(FakeApi):
         return super().capture_status(site_id)
 
 
-def make_runner(pcap_db, tmp_path, api, clock, max_hours=24, max_cycles=None, on_wait=None, **extra):
+def make_runner(pcap_db, tmp_path, api, clock, max_hours=24, max_cycles=None, on_wait=None, lid="a" * 32, **extra):
     from models import PcapLoop
-    lid = "a" * 32
     db = pcap_db()
     db.add(PcapLoop(id=lid, site_id=SITE, status="queued", max_hours=max_hours, max_cycles=max_cycles,
                     cycles_done=0, current_cycle=0, created_at=store.now_utc()))
@@ -211,7 +210,7 @@ def cycles(factory, lid):
                  "resent_detail": store.loads(c.resent_detail, []), "retries": c.retries,
                  "redone": c.capture_redone,
                  "up": c.all_up_at, "cap_start": c.capture_started_at, "cap_end": c.capture_ended_at,
-                 "run": c.pcap_run_id}
+                 "run": c.pcap_run_id, "latest": c.latest_pass_kept}
                 for c in db.query(PcapLoopCycle).filter(PcapLoopCycle.loop_id == lid)
                 .order_by(PcapLoopCycle.cycle_no).all()]
     finally:
@@ -225,7 +224,7 @@ def run_dir_exists(tmp_path, run_id):
 # ---------------------------------------------------------------------------
 
 
-def test_two_cycles_complete_and_delete_passed_files(pcap_db, tmp_path):
+def test_two_cycles_complete_and_keep_only_the_latest_passed_files(pcap_db, tmp_path):
     clock = Clock()
     api = LoopFake(clock)
     r, lid = make_runner(pcap_db, tmp_path, api, clock, max_cycles=2)
@@ -239,7 +238,10 @@ def test_two_cycles_complete_and_delete_passed_files(pcap_db, tmp_path):
         assert c["restart"] and c["up"] and c["cap_start"] and c["cap_end"]
         assert c["up"] <= c["cap_start"]
         assert {m: v["count"] for m, v in c["counts"].items()} == {A: 1, B: 1}
-        assert c["files_kept"] == 0 and not run_dir_exists(tmp_path, c["run"])
+        assert c["files_kept"] == 0
+    # 最新の合格周回（52番）の pcapng だけ残す。前の合格周回の分は次の合格周回で消す
+    assert not run_dir_exists(tmp_path, cs[0]["run"]) and run_dir_exists(tmp_path, cs[1]["run"])
+    assert [c["latest"] for c in cs] == [0, 1]
     assert api.restarts == [A, B, A, B]
     assert api.running is None
     # キャプチャは num_packets=10・duration 60（Mist の最小）で起動する
@@ -562,8 +564,10 @@ def test_beacon_heard_marks_quiet_and_continues(pcap_db, tmp_path):
         assert bc["result"] == "heard" and bc["reason"] is None and bc["target_beacons"] == 3
         assert bc["listeners"] == [{"ap_mac": A, "ap_name": "AP-1"}] and bc["control"] is None
         assert bc["channel"] == 100 and bc["bandwidth"] == 20
-        assert not run_dir_exists(tmp_path, bc["run_id"])  # 合格した周回のファイルは消す
         assert "beacon" not in c["counts"][A]
+    # 合格した周回のファイルは、最新の 1 周回だけ残す
+    assert not run_dir_exists(tmp_path, cs[0]["counts"][B]["beacon"]["run_id"])
+    assert run_dir_exists(tmp_path, cs[1]["counts"][B]["beacon"]["run_id"])
     # 機種の一覧はループで 1 回だけ取る
     assert api.count("MODELS") == 1
     assert api.running is None
@@ -977,7 +981,8 @@ def test_api_loop_runs_and_blocks_single_capture(client):
     done = _wait_loop(c, lid)
     assert done["status"] == "completed" and done["stop_code"] == "max_cycles"
     assert len(done["cycles"]) == 1 and done["cycles"][0]["status"] == "passed"
-    assert done["cycles"][0]["files"] == []  # 合格した周回の pcapng は消した
+    # 1 周だけ合格した。最新の合格周回の pcapng は残る（52番）
+    assert done["cycles"][0]["latest_pass"] is True and len(done["cycles"][0]["files"]) == 1
     # AP ごとの件数は配列で返す（画面のマスクは辞書のキーを置き換えないため、MAC をキーにしない）
     assert [(x["ap_mac"], x["count"]) for x in done["cycles"][0]["counts"]] == [(A, 1), (B, 1)]
     # 周回のキャプチャは単発の一覧に出さない

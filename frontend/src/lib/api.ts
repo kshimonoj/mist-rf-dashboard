@@ -2195,6 +2195,35 @@ export interface LoopBeaconCheck {
   run_id: string | null;
 }
 
+/** 合格した判定の証拠（52番）: AP ごとに、実際に取れたパケット 1 件の中身 */
+export interface LoopEvidence extends LoopApRef {
+  /** capture = 本キャプチャ / recapture = 取り直し / beacon_check = 他の AP の聞き手で聞こえたビーコン / none = パケットなし */
+  kind: "capture" | "recapture" | "beacon_check" | "none" | string;
+  /** tx = その AP の送信 / rx = その AP に帰属した受信 / beacon = 聞き手が拾ったビーコン */
+  pick: "tx" | "rx" | "beacon" | string | null;
+  run_id: string | null;
+  /** pcapng のタイムスタンプ（UTC の ISO、マイクロ秒つき）とマイクロ秒の整数 */
+  ts: string | null;
+  ts_us: number | null;
+  direction: "tx" | "rx" | "unknown" | string | null;
+  frame_kind: string | null;
+  fc_type: number | null;
+  fc_subtype: number | null;
+  /** MAC は値で返す（マスクは src_mac / dst_mac / bssid を仮名にする）。コロンなしの 16 進 */
+  src_mac: string | null;
+  dst_mac: string | null;
+  bssid: string | null;
+  freq_mhz: number | null;
+  channel: number | null;
+  signal_dbm: number | null;
+  retry: boolean;
+  length: number | null;
+  /** pcapng ファイルの中の順（0 起点） */
+  pkt_index: number | null;
+  /** ビーコン確認: 対象のチャネルに合わせた聞き手（どの聞き手のスキャン無線かはファイルから分からない） */
+  listeners: LoopApRef[];
+}
+
 export interface LoopApCount extends LoopApRef {
   channel: number | null;
   count: number | null;
@@ -2225,6 +2254,10 @@ export interface LoopCycle {
   counts: LoopApCount[];
   recaptures: (LoopApRef & { run_id: string; count: number | null })[];
   pcap_run_id: string | null;
+  /** 合格した判定の証拠（52番）。直近の周回だけ入る。null = 含めていない（fetchCycleEvidence で取る）、[] = 記録なし */
+  evidence?: LoopEvidence[] | null;
+  /** 最新の合格周回（この周回の pcapng が 1 組だけ残っている） */
+  latest_pass?: boolean;
   files: {
     run_id: string; capture_id: string; group: number; ap_macs: string[]; file_bytes: number | null;
     /** capture = 件数のキャプチャ / beacon = ビーコン確認（ap_macs は聞き手） */
@@ -2256,8 +2289,16 @@ export const fetchLoops = () => pcapRead<{ items: LoopSummary[] }>("/api/pcap/lo
 
 export const fetchLoopsStatus = () => pcapRead<LoopsStatus>("/api/pcap/loops/status");
 
+export const fetchCycleEvidence = (loopId: string, cycleNo: number) =>
+  pcapRead<{ cycle: number; evidence: LoopEvidence[] }>(
+    `/api/pcap/loops/${encodeURIComponent(loopId)}/cycles/${cycleNo}/evidence`);
+
 export const fetchLoop = (loopId: string) =>
   pcapRead<LoopDetail>(`/api/pcap/loops/${encodeURIComponent(loopId)}`);
+
+/** 最新の合格周回の pcapng（zip）。個別のファイルと同じく DownloadLink 経由で使う（マスク中は無効） */
+export const getLatestPassUrl = (loopId: string) =>
+  `${API_BASE}/api/pcap/loops/${encodeURIComponent(loopId)}/latest-pass`;
 
 export const getPcapFileUrl = (runId: string, captureId: string) =>
   `${API_BASE}/api/pcap/runs/${encodeURIComponent(runId)}/files/${encodeURIComponent(captureId)}`;

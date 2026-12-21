@@ -29,6 +29,7 @@ from typing import Any, Callable, Iterable, Optional
 from . import store
 from .grouping import Group
 from .mist_api import MistCaptureApi
+from .evidence import first_target_beacon
 from .parser import Packet, ParseStats, parse_file
 from .radios import norm_mac
 from .runner import ABORT_BUSY, ABORT_FORBIDDEN, Abort, CaptureRunner, GroupState, _is_zero
@@ -344,6 +345,7 @@ def _evaluate(child: BeaconCapture, st: GroupState, rid: str, site_id: str, radi
     applied = applied_listeners(listed, plan)
     mine: Optional[int] = None
     other: Optional[int] = None
+    first_beacon: Optional[Packet] = None
     received_nothing = False
     error = None
     if url:
@@ -352,7 +354,9 @@ def _evaluate(child: BeaconCapture, st: GroupState, rid: str, site_id: str, radi
             os.makedirs(os.path.dirname(path), exist_ok=True)
             size = child.download_with_retry(url, path, st.capture_id)
             pstats = ParseStats()
-            mine, other = count_beacons(parse_file(path, pstats), radio["mac"])
+            pkts = list(parse_file(path, pstats))
+            mine, other = count_beacons(pkts, radio["mac"])
+            first_beacon = first_target_beacon(pkts, radio["mac"])
             if pstats.errors:
                 raise RuntimeError(f"pcapng parse error: {pstats.errors[0]}")
             store.update_group(rid, 0, status="done", num_packets=pstats.packets,
@@ -360,6 +364,7 @@ def _evaluate(child: BeaconCapture, st: GroupState, rid: str, site_id: str, radi
                                accepted_ap_macs=store.dumps(sorted(accepted)))
         except Exception as e:  # noqa: BLE001 - 失敗は確認不可として記録する
             mine = other = None
+            first_beacon = None
             error = str(e) if isinstance(e, (RuntimeError, ValueError)) else type(e).__name__
     elif seen is not None and _is_zero(seen.get("num_packets")):
         # 何も受信しなかった（Mist は 0 件のキャプチャのファイルを出さない）
@@ -372,4 +377,8 @@ def _evaluate(child: BeaconCapture, st: GroupState, rid: str, site_id: str, radi
         logger.warning(f"radio-check: beacon check not measured: {error}")
         store.update_group(rid, 0, status="not_measured", error=error)
     result, reason = judge(mine, other, on_target, accepted, applied, received_nothing)
-    return {"result": result, "reason": reason, "target_beacons": mine, "other_beacons": other}
+    out = {"result": result, "reason": reason, "target_beacons": mine, "other_beacons": other}
+    if first_beacon is not None:
+        # 証拠（52番）用。呼び出し側（loop.py）が取り出す。DB の JSON には入れない
+        out["evidence_packet"] = first_beacon
+    return out

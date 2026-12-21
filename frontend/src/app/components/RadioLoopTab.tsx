@@ -13,7 +13,7 @@
  */
 
 import { Loader2, Square, Trash2 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import useSWR from "swr";
 import DownloadLink from "@/app/components/DownloadLink";
 import ModalShell from "@/app/components/ModalShell";
@@ -25,12 +25,15 @@ import {
   ApiError,
   cancelLoop,
   deleteLoop,
+  fetchCycleEvidence,
   fetchLoop,
   fetchLoops,
+  getLatestPassUrl,
   getPcapFileUrl,
   LoopApCount,
   LoopCycle,
   LoopDetail,
+  LoopEvidence,
   LoopSummary,
   SiteInfo,
   startLoop,
@@ -43,7 +46,13 @@ import {
   cycleStatusKey,
   missingEvidenceKeys,
   cycleVerdictCounts,
+  evidenceKindKey,
+  evidenceOf,
+  evidencePickKey,
   formatDuration,
+  formatMac,
+  formatSignal,
+  microSuffix,
   isLoopActive,
   LOOP_HOURS_DEFAULT,
   LOOP_HOURS_MAX,
@@ -335,8 +344,81 @@ function BeaconDetail({ c }: { c: LoopApCount }) {
   return <>{t(beaconReasonKey(b.reason))}</>;
 }
 
-function CountsTable({ cycle, detectedMacs }: { cycle: LoopCycle; detectedMacs?: Set<string> }) {
+/** 合格した判定の証拠（52番）: AP 1 台について、実際に取れたパケット 1 件の中身 */
+function EvidenceView({ e, cycle, loading, failed }: { e: LoopEvidence | undefined; cycle: LoopCycle; loading?: boolean; failed?: boolean }) {
   const { t } = useI18n();
+  const { timezone } = useTimezone();
+  if (loading) return <p className="text-xs" style={{ color: "var(--text-muted)" }}>{t("rc.ev.loading")}</p>;
+  if (failed && !e) return <p className="text-xs" style={{ color: "var(--yellow)" }}>{t("rc.ev.fetchFailed")}</p>;
+  if (!e) return <p className="text-xs" style={{ color: "var(--text-muted)" }}>{t("rc.ev.notRecorded")}</p>;
+  if (e.kind === "none" || !e.ts) {
+    return <p className="text-xs" style={{ color: "var(--text-muted)" }}>{t("rc.ev.none")}</p>;
+  }
+  const pickKey = evidencePickKey(e.pick);
+  const dir = e.direction === "tx" || e.direction === "rx" ? e.direction : "unknown";
+  const rows: [string, string][] = [
+    [t("rc.ev.time"), `${toLocalString(e.ts, timezone)}${microSuffix(e.ts_us)}`],
+    [t("rc.ev.direction"), t(`rc.ev.dir.${dir}`)],
+    [t("rc.ev.frame"), e.frame_kind ?? "-"],
+    [t("rc.ev.src"), formatMac(e.src_mac)],
+    [t("rc.ev.dst"), formatMac(e.dst_mac)],
+    [t("rc.ev.bssid"), formatMac(e.bssid)],
+    [t("rc.ev.freq"), e.freq_mhz == null ? "-" : `${e.freq_mhz} MHz${e.channel == null ? "" : ` / ch ${e.channel}`}`],
+    [t("rc.ev.signal"), formatSignal(e.signal_dbm)],
+    [t("rc.ev.retry"), t(e.retry ? "rc.ev.retry.yes" : "rc.ev.retry.no")],
+    [t("rc.ev.length"), e.length == null ? "-" : t("rc.ev.bytes", { n: e.length })],
+    [t("rc.ev.position"), e.pkt_index == null ? "-" : t("rc.ev.positionValue", { n: e.pkt_index })],
+  ];
+  const names = e.listeners.map((l) => l.ap_name || l.ap_mac).join(", ");
+  return (
+    <div className="text-xs space-y-1" data-testid="loop-evidence">
+      <p className="font-semibold" style={{ color: "var(--text-secondary)" }}>
+        {t("rc.ev.title")}: {t(evidenceKindKey(e.kind))}
+        {pickKey ? ` / ${t(pickKey)}` : ""}
+      </p>
+      <dl className="grid gap-x-4 gap-y-0.5" style={{ gridTemplateColumns: "max-content 1fr" }}>
+        {rows.map(([k, v]) => (
+          <div key={k} className="contents">
+            <dt style={{ color: "var(--text-muted)" }}>{k}</dt>
+            <dd className="font-mono" style={{ color: "var(--text-primary)" }}>{v}</dd>
+          </div>
+        ))}
+      </dl>
+      {e.kind === "beacon_check" && names && (
+        <p style={{ color: "var(--cyan)" }}>
+          {t("rc.ev.listeners", { names })}
+          {e.listeners.length > 1 && <span className="ml-1" style={{ color: "var(--text-muted)" }}>{t("rc.ev.listenersNote")}</span>}
+        </p>
+      )}
+      {cycle.latest_pass && <p style={{ color: "var(--text-muted)" }}>{t("rc.ev.kept")}</p>}
+    </div>
+  );
+}
+
+function CountsTable({ cycle, detectedMacs, loopId }: { cycle: LoopCycle; detectedMacs?: Set<string>; loopId?: string }) {
+  const { t } = useI18n();
+  // 開いている AP の行（証拠を出す）
+  const [open, setOpen] = useState<Set<string>>(() => new Set());
+  // 古い周回の証拠は一覧の応答に入っていないので、最初に行を開いたときに取る
+  const [fetched, setFetched] = useState<LoopEvidence[] | null>(null);
+  const [fetchFailed, setFetchFailed] = useState(false);
+  const needFetch = open.size > 0 && cycle.evidence == null && fetched === null && !!loopId;
+  useEffect(() => {
+    if (!needFetch || !loopId) return;
+    let alive = true;
+    fetchCycleEvidence(loopId, cycle.cycle)
+      .then((r) => { if (alive) setFetched(r.evidence); })
+      .catch(() => { if (alive) { setFetchFailed(true); setFetched([]); } });
+    return () => { alive = false; };
+  }, [needFetch, loopId, cycle.cycle]);
+  const evidenceList = cycle.evidence ?? fetched;
+  const toggle = (mac: string) =>
+    setOpen((prev) => {
+      const next = new Set(prev);
+      if (next.has(mac)) next.delete(mac);
+      else next.add(mac);
+      return next;
+    });
   if (cycle.counts.length === 0) {
     return <p className="text-xs" style={{ color: "var(--text-muted)" }}>{t("rc.counts.none")}</p>;
   }
@@ -345,6 +427,7 @@ function CountsTable({ cycle, detectedMacs }: { cycle: LoopCycle; detectedMacs?:
       <table className="text-xs">
         <thead>
           <tr style={{ color: "var(--text-muted)" }}>
+            <th className="px-1 py-1" aria-hidden="true" />
             <th className="text-left px-2 py-1">{t("rc.counts.ap")}</th>
             <th className="text-right px-2 py-1">{t("rc.counts.channel")}</th>
             <th className="text-right px-2 py-1">{t("rc.counts.count")}</th>
@@ -359,9 +442,10 @@ function CountsTable({ cycle, detectedMacs }: { cycle: LoopCycle; detectedMacs?:
             const v = detectedMacs?.has(c.ap_mac) ? "detected" : apVerdict(c);
             const dead = v === "detected";
             const color = verdictColor(v);
+            const isOpen = open.has(c.ap_mac);
             return (
+              <Fragment key={c.ap_mac}>
               <tr
-                key={c.ap_mac}
                 className="border-t"
                 style={{
                   borderColor: "var(--chart-grid)",
@@ -370,6 +454,14 @@ function CountsTable({ cycle, detectedMacs }: { cycle: LoopCycle; detectedMacs?:
                     : v === "unverifiable" ? "rgba(255,200,0,0.06)" : undefined,
                 }}
               >
+                <td className="px-1 py-1">
+                  <button type="button" onClick={() => toggle(c.ap_mac)} aria-expanded={isOpen}
+                    aria-label={isOpen ? t("rc.ev.close") : t("rc.ev.open")}
+                    title={isOpen ? t("rc.ev.close") : t("rc.ev.open")}
+                    className="w-5 text-center" style={{ color: "var(--cyan)" }}>
+                    {isOpen ? "▾" : "▸"}
+                  </button>
+                </td>
                 <td className="px-2 py-1">{c.ap_name || c.ap_mac}</td>
                 <td className="px-2 py-1 text-right font-mono">{c.channel ?? "-"}</td>
                 <td className="px-2 py-1 text-right font-mono">{c.count ?? "-"}</td>
@@ -388,6 +480,15 @@ function CountsTable({ cycle, detectedMacs }: { cycle: LoopCycle; detectedMacs?:
                   <BeaconDetail c={c} />
                 </td>
               </tr>
+              {isOpen && (
+                <tr style={{ backgroundColor: "rgba(0,200,255,0.04)" }}>
+                  <td />
+                  <td colSpan={6} className="px-2 py-2">
+                    <EvidenceView e={evidenceOf(evidenceList, c.ap_mac)} cycle={cycle} loading={evidenceList === null} failed={fetchFailed} />
+                  </td>
+                </tr>
+              )}
+              </Fragment>
             );
           })}
         </tbody>
@@ -493,11 +594,12 @@ function RunningView({ loop, sites, onCancelled }: { loop: LoopDetail; sites: Si
       <p className="text-xs" style={{ color: "var(--text-muted)" }}>{t("rc.run.serverSide")}</p>
       {requested && <Notice kind="info">{t("rc.run.stopRequested")}</Notice>}
       {err && <Notice kind="error">{err}</Notice>}
+      <LatestPassDownload loop={loop} />
       <div>
         <h3 className="text-xs font-semibold mb-1" style={{ color: "var(--text-secondary)" }}>
           {lastDone ? t("rc.run.lastCounts", { n: lastDone.cycle }) : t("rc.run.noCountsYet")}
         </h3>
-        {lastDone && <CountsTable cycle={lastDone} />}
+        {lastDone && <CountsTable cycle={lastDone} loopId={loop.loop_id} />}
       </div>
     </section>
   );
@@ -619,7 +721,7 @@ function CycleDetails({ loop }: { loop: LoopDetail }) {
                   </ul>
                 </div>
               )}
-              <CountsTable cycle={c} detectedMacs={detectedByCycle.get(c.cycle)} />
+              <CountsTable cycle={c} detectedMacs={detectedByCycle.get(c.cycle)} loopId={loop.loop_id} />
               {c.files.length > 0 && (
                 <div className="flex flex-wrap gap-3 text-xs">
                   {c.files.map((f) => (
@@ -645,6 +747,23 @@ function CycleDetails({ loop }: { loop: LoopDetail }) {
   );
 }
 
+/** 最新の合格周回の pcapng（zip）。マスク中は DownloadLink が無効にする */
+function LatestPassDownload({ loop }: { loop: LoopDetail }) {
+  const { t } = useI18n();
+  const cycle = [...loop.cycles].reverse().find((c) => c.latest_pass && c.files.length > 0);
+  return (
+    <div className="text-xs">
+      {cycle ? (
+        <DownloadLink href={getLatestPassUrl(loop.loop_id)} download className="underline" style={{ color: "var(--cyan)" }}>
+          {t("rc.latestPass.download")}{t("rc.latestPass.cycle", { n: cycle.cycle })}
+        </DownloadLink>
+      ) : (
+        <span style={{ color: "var(--text-muted)" }}>{t("rc.latestPass.none")}</span>
+      )}
+    </div>
+  );
+}
+
 function FinishedView({ loop, sites }: { loop: LoopDetail; sites: SiteInfo[] }) {
   const { t } = useI18n();
   const { timezone } = useTimezone();
@@ -666,6 +785,7 @@ function FinishedView({ loop, sites }: { loop: LoopDetail; sites: SiteInfo[] }) 
       </div>
       <StopReason loop={loop} />
       <DetectedList loop={loop} />
+      <LatestPassDownload loop={loop} />
       <CycleDetails loop={loop} />
     </section>
   );

@@ -7,18 +7,21 @@
 from __future__ import annotations
 
 import hmac
+import io
 import logging
 import os
 import re
 import threading
 import uuid
+import zipfile
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
+from pcap import evidence as pcap_evidence
 from pcap import store
 from pcap import candidates as cand
 from pcap.analysis import CRITERIA, parse_reason
@@ -619,6 +622,19 @@ def _loop_summary(row) -> dict[str, Any]:
     }
 
 
+#: GET /loops/{loop_id} に証拠を入れる直近の周回数
+EVIDENCE_EMBED_CYCLES = 3
+
+
+def _evidence_item(e: dict[str, Any]) -> dict[str, Any]:
+    """証拠 1 件を API の形にする。時刻は UTC の ISO（マイクロ秒つき）。MAC は値（src_mac / dst_mac / bssid）で返す。"""
+    out = dict(e)
+    us = out.get("ts_us")
+    out["ts"] = (datetime.fromtimestamp(us // 1_000_000, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+                 + f".{us % 1_000_000:06d}Z") if isinstance(us, int) else None
+    return out
+
+
 def _loop_thread_main(runner: "rloop.LoopRunner", site_id: str) -> None:
     try:
         runner.run()
@@ -757,13 +773,21 @@ def _get_loop(db, loop_id: str):
 
 @router.get("/loops/{loop_id}")
 def get_loop(loop_id: str) -> dict[str, Any]:
-    from models import PcapGroup, PcapLoopCycle
+    from models import PcapGroup, PcapLoopCycle, PcapLoopEvidence
     db = store.session()
     try:
         row = _get_loop(db, loop_id)
         cycles = (db.query(PcapLoopCycle).filter(PcapLoopCycle.loop_id == loop_id)
                   .order_by(PcapLoopCycle.cycle_no.asc()).all())
         out = _loop_summary(row)
+        # 証拠（52番）は周回 × AP で増える。この応答には直近の周回の分だけ入れ、古い周回は
+        # GET /loops/{loop_id}/cycles/{n}/evidence で、行を開いたときに取る（画面を開いている間の定期取得を軽くする）
+        embed = {c.cycle_no for c in cycles[-EVIDENCE_EMBED_CYCLES:]} | {c.cycle_no for c in cycles if c.latest_pass_kept}
+        evidence_by_cycle: dict[int, list[dict[str, Any]]] = {}
+        for r in (db.query(PcapLoopEvidence).filter(PcapLoopEvidence.loop_id == loop_id,
+                                                    PcapLoopEvidence.cycle_no.in_(embed))
+                  .order_by(PcapLoopEvidence.id.asc()).all()):
+            evidence_by_cycle.setdefault(r.cycle_no, []).append(_evidence_item(pcap_evidence.row_to_dict(r)))
         items = []
         for c in cycles:
             recaps = store.loads(c.recaptures_json, [])
@@ -795,11 +819,80 @@ def get_loop(loop_id: str) -> dict[str, Any]:
                 "recaptures": recaps,
                 "pcap_run_id": c.pcap_run_id,
                 "files": files,
+                # 合格した判定の証拠（52番）: AP ごとにパケット 1 件の中身。最新の合格周回は pcapng が残っている
+                # null = この応答には含めていない（個別の API で取る）。[] = 記録なし
+                "evidence": evidence_by_cycle.get(c.cycle_no, []) if c.cycle_no in embed else None,
+                "latest_pass": bool(c.latest_pass_kept),
             })
         out["cycles"] = items
         return out
     finally:
         db.close()
+
+
+@router.get("/loops/{loop_id}/cycles/{cycle_no}/evidence")
+def get_cycle_evidence(loop_id: str, cycle_no: int) -> dict[str, Any]:
+    """1 周回の証拠（AP ごとにパケット 1 件）。GET /loops/{loop_id} に入れていない古い周回の分を、行を開いたときに取る。"""
+    from models import PcapLoopCycle, PcapLoopEvidence
+    db = store.session()
+    try:
+        _get_loop(db, loop_id)
+        if not db.query(PcapLoopCycle).filter(PcapLoopCycle.loop_id == loop_id, PcapLoopCycle.cycle_no == cycle_no).first():
+            raise HTTPException(status_code=404, detail="周回が見つかりません")
+        rows = (db.query(PcapLoopEvidence).filter(PcapLoopEvidence.loop_id == loop_id,
+                                                  PcapLoopEvidence.cycle_no == cycle_no)
+                .order_by(PcapLoopEvidence.id.asc()).all())
+        return {"cycle": cycle_no, "evidence": [_evidence_item(pcap_evidence.row_to_dict(r)) for r in rows]}
+    finally:
+        db.close()
+
+
+@router.get("/loops/{loop_id}/latest-pass", dependencies=[Depends(require_admin)])
+def download_latest_pass(loop_id: str):
+    """最新の合格周回の pcapng（本キャプチャ・取り直し・ビーコン確認）を 1 つの zip にして返す。
+
+    個別のファイルのダウンロード（/runs/{run_id}/files/{capture_id}）と同じ扱い（管理パスワード・ファイルの場所の検査）。
+    """
+    from models import PcapGroup, PcapLoopCycle, PcapRun
+    db = store.session()
+    try:
+        _get_loop(db, loop_id)
+        cyc = (db.query(PcapLoopCycle).filter(PcapLoopCycle.loop_id == loop_id, PcapLoopCycle.latest_pass_kept == 1)
+               .order_by(PcapLoopCycle.cycle_no.desc()).first())
+        if cyc is None:
+            raise HTTPException(status_code=404, detail="最新の合格周回の pcapng がありません")
+        cycle_no = cyc.cycle_no
+        entries: list[tuple[str, str]] = []  # (zip 内の名前, 実ファイルのパス)
+        base = os.path.realpath(store.PCAP_DIR)
+        for run_id in store.cycle_run_ids(cyc):
+            run = db.query(PcapRun).filter(PcapRun.id == run_id, PcapRun.loop_id == loop_id).first()
+            if run is None:
+                continue
+            for g in (db.query(PcapGroup).filter(PcapGroup.run_id == run_id, PcapGroup.file_name.isnot(None))
+                      .order_by(PcapGroup.id.asc()).all()):
+                try:
+                    path = os.path.realpath(store.capture_path(run.site_id, run.id, g.capture_id or ""))
+                except ValueError:
+                    continue
+                if path.startswith(base + os.sep) and os.path.isfile(path):
+                    entries.append((f"cycle{cycle_no:03d}_{run.id[:8]}_{os.path.basename(path)}", path))
+    finally:
+        db.close()
+    if not entries:
+        raise HTTPException(status_code=404, detail="最新の合格周回の pcapng がありません")
+    buf = io.BytesIO()
+    added = 0
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
+        for name, path in entries:
+            try:
+                z.write(path, name)
+                added += 1
+            except FileNotFoundError:  # 取得の途中で次の合格周回が上書きして消した
+                continue
+    if not added:
+        raise HTTPException(status_code=404, detail="最新の合格周回の pcapng がありません")
+    return Response(buf.getvalue(), media_type="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="loop_{loop_id[:8]}_cycle{cycle_no:03d}_pcapng.zip"'})
 
 
 @router.post("/loops/{loop_id}/cancel", dependencies=[Depends(require_admin)])

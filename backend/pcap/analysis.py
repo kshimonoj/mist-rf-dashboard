@@ -80,13 +80,20 @@ class RadioCount:
     retry: int = 0
     breakdown: Counter = field(default_factory=Counter)
     attribution: Counter = field(default_factory=Counter)
+    #: 証拠用（52番）: この無線に帰属した最初の送信・受信パケット（ファイルの並び順）
+    first_tx: Optional[Packet] = None
+    first_rx: Optional[Packet] = None
 
     def add(self, p: Packet, direction: str, how: str) -> None:
         self.total += 1
         if direction == "tx":
             self.tx += 1
+            if self.first_tx is None:
+                self.first_tx = p
         else:
             self.rx += 1
+            if self.first_rx is None:
+                self.first_rx = p
         if p.retry:
             self.retry += 1
         self.breakdown[frame_kind(p)] += 1

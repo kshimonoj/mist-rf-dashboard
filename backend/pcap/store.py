@@ -174,7 +174,7 @@ def delete_run_files(run_id: str, base: Optional[str] = None) -> None:
 
 def delete_loop_data(loop_id: str, base: Optional[str] = None) -> bool:
     """再起動ループの周回・キャプチャ（pcapng と DB 行）をまとめて削除する。"""
-    from models import PcapLoop, PcapLoopCycle, PcapRun
+    from models import PcapLoop, PcapLoopCycle, PcapLoopEvidence, PcapRun
     db = session()
     try:
         row = db.query(PcapLoop).filter(PcapLoop.id == loop_id).first()
@@ -188,11 +188,25 @@ def delete_loop_data(loop_id: str, base: Optional[str] = None) -> bool:
     db = session()
     try:
         db.query(PcapLoopCycle).filter(PcapLoopCycle.loop_id == loop_id).delete(synchronize_session=False)
+        db.query(PcapLoopEvidence).filter(PcapLoopEvidence.loop_id == loop_id).delete(synchronize_session=False)
         db.query(PcapLoop).filter(PcapLoop.id == loop_id).delete(synchronize_session=False)
         db.commit()
         return True
     finally:
         db.close()
+
+
+def cycle_run_ids(c) -> list[str]:
+    """周回のキャプチャ（本キャプチャ・取り直し・ビーコン確認）の run id。"""
+    ids = [c.pcap_run_id] + [x.get("run_id") for x in loads(c.recaptures_json, []) if isinstance(x, dict)]
+    for v in loads(c.counts_json, {}).values():
+        if isinstance(v, dict):
+            ids.append((v.get("beacon") or {}).get("run_id"))
+    seen: list[str] = []
+    for r in ids:
+        if r and r not in seen:
+            seen.append(str(r))
+    return seen
 
 
 def _active_loop_ids(db) -> list[str]:

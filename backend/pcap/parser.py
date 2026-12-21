@@ -43,6 +43,15 @@ class Packet:
     addr3: Optional[str]
     #: Mist 受信マーカー（sub_ns=1 のデータの hex）。同じ帯域の無線を機種で分けるときだけ使う
     rx_marker: Optional[str] = None
+    #: 証拠用（52番）。pcapng のタイムスタンプ（UNIX 時刻のマイクロ秒）・信号強度（dBm。radiotap に無ければ None）・
+    #: 元の長さ・ファイル内の順（0 起点）・フレーム制御の ToDS/FromDS・4 つ目のアドレス
+    ts_us: Optional[int] = None
+    signal_dbm: Optional[int] = None
+    length: Optional[int] = None
+    index: Optional[int] = None
+    to_ds: bool = False
+    from_ds: bool = False
+    addr4: Optional[str] = None
 
 
 @dataclass
@@ -54,8 +63,8 @@ class ParseStats:
     errors: list[str] = field(default_factory=list)
 
 
-def _parse_radiotap(pkt: bytes) -> Optional[tuple[int, Optional[int], str, Optional[str]]]:
-    """(radiotap 長, 周波数, direction, rx_marker) を返す。読めなければ None。"""
+def _parse_radiotap(pkt: bytes) -> Optional[tuple[int, Optional[int], str, Optional[str], Optional[int]]]:
+    """(radiotap 長, 周波数, direction, rx_marker, 信号強度 dBm) を返す。読めなければ None。"""
     if len(pkt) < 8:
         return None
     _ver, _pad, rlen = struct.unpack_from("<BBH", pkt, 0)
@@ -75,6 +84,7 @@ def _parse_radiotap(pkt: bytes) -> Optional[tuple[int, Optional[int], str, Optio
     freq: Optional[int] = None
     direction = "unknown"
     marker: Optional[str] = None
+    signal: Optional[int] = None
     in_rt = True
     rt_word_index = 0
     for w in words:
@@ -85,20 +95,22 @@ def _parse_radiotap(pkt: bytes) -> Optional[tuple[int, Optional[int], str, Optio
                 spec = _RT_FIELDS.get(bit) if rt_word_index == 0 else None
                 if spec is None:
                     # 未知のフィールド: これ以降の位置が分からないので打ち切る
-                    return rlen, freq, direction, marker
+                    return rlen, freq, direction, marker, signal
                 al, sz = spec
                 off = (off + al - 1) & ~(al - 1)
                 if off + sz > rlen:
-                    return rlen, freq, direction, marker
+                    return rlen, freq, direction, marker, signal
                 if bit == 3:
                     freq = struct.unpack_from("<H", pkt, off)[0]
+                elif bit == 5 and rt_word_index == 0:
+                    signal = struct.unpack_from("<b", pkt, off)[0]  # dBm antenna signal
                 off += sz
             rt_word_index += 1
         if (w >> 30) & 1:
             # ベンダー名前空間: ヘッダ（OUI 3, sub_ns 1, skip_length 2）はデータ側にある
             off = (off + 1) & ~1
             if off + 6 > rlen:
-                return rlen, freq, direction, marker
+                return rlen, freq, direction, marker, signal
             oui = pkt[off:off + 3].hex()
             sub = pkt[off + 3]
             skip = struct.unpack_from("<H", pkt, off + 4)[0]
@@ -114,21 +126,42 @@ def _parse_radiotap(pkt: bytes) -> Optional[tuple[int, Optional[int], str, Optio
         elif (w >> 29) & 1:
             in_rt = True
             rt_word_index = 0
-    return rlen, freq, direction, marker
+    return rlen, freq, direction, marker, signal
+
+
+def _tsresol_denominator(body: bytes, endian: str) -> int:
+    """IDB のオプション if_tsresol（コード 9）から、1 秒あたりのタイムスタンプの単位数を返す（既定は 10^6）。"""
+    off = 8  # linktype 2 + reserved 2 + snaplen 4
+    while off + 4 <= len(body):
+        code, ln = struct.unpack_from(endian + "HH", body, off)
+        if code == 0:
+            break
+        if code == 9 and ln >= 1 and off + 4 < len(body):
+            v = body[off + 4]
+            return (2 if v & 0x80 else 10) ** (v & 0x7F)
+        off += 4 + ((ln + 3) & ~3)
+    return 1_000_000
+
+
+def _ts_to_us(ts: int, denom: int) -> int:
+    return ts * 1_000_000 // denom
 
 
 def _mac(b: bytes) -> str:
     return b.hex()
 
 
-def parse_packet(data: bytes) -> Optional[Packet]:
+def parse_packet(data: bytes, ts_us: Optional[int] = None, orig_len: Optional[int] = None,
+                 index: Optional[int] = None) -> Optional[Packet]:
     rt = _parse_radiotap(data)
     if rt is None:
         return None
-    rlen, freq, direction, marker = rt
+    rlen, freq, direction, marker, signal = rt
     f = data[rlen:]
+    extra = {"ts_us": ts_us, "signal_dbm": signal, "length": orig_len if orig_len is not None else len(data),
+             "index": index}
     if len(f) < 10:
-        return Packet(freq, direction, None, None, False, None, None, None, marker)
+        return Packet(freq, direction, None, None, False, None, None, None, marker, **extra)
     fc = struct.unpack_from("<H", f, 0)[0]
     ftype = (fc >> 2) & 3
     sub = (fc >> 4) & 0xF
@@ -143,6 +176,10 @@ def parse_packet(data: bytes) -> Optional[Packet]:
         addr2=_mac(f[10:16]) if len(f) >= 16 else None,
         addr3=_mac(f[16:22]) if len(f) >= 22 else None,
         rx_marker=marker,
+        to_ds=bool(flags & 0x01),
+        from_ds=bool(flags & 0x02),
+        addr4=_mac(f[24:30]) if (flags & 0x03) == 0x03 and len(f) >= 30 else None,
+        **extra,
     )
 
 
@@ -152,6 +189,8 @@ def iter_packets(buf: bytes, stats: Optional[ParseStats] = None) -> Iterator[Pac
     off = 0
     endian = "<"
     linktypes: list[int] = []
+    denoms: list[int] = []
+    seq = 0  # EPB/SPB の通し番号（0 起点。radiotap 以外・読めないものも数える）
     n = len(buf)
     while off + 12 <= n:
         btype_le = struct.unpack_from("<I", buf, off)[0]
@@ -165,6 +204,7 @@ def iter_packets(buf: bytes, stats: Optional[ParseStats] = None) -> Iterator[Pac
                 st.errors.append(f"bad byte-order magic at {off}")
                 return
             linktypes = []  # 新しいセクション
+            denoms = []
         btype, blen = struct.unpack_from(endian + "II", buf, off)
         if blen < 12 or blen % 4 != 0 or off + blen > n:
             st.errors.append(f"truncated or invalid block at {off} (type={btype:#x}, len={blen})")
@@ -174,17 +214,19 @@ def iter_packets(buf: bytes, stats: Optional[ParseStats] = None) -> Iterator[Pac
         if btype == _IDB:
             if len(body) >= 2:
                 linktypes.append(struct.unpack_from(endian + "H", body, 0)[0])
+                denoms.append(_tsresol_denominator(body, endian))
         elif btype == _EPB:
             if len(body) < 20:
                 st.errors.append(f"short EPB at {off}")
             else:
-                ifid, _th, _tl, cap, _orig = struct.unpack_from(endian + "IIIII", body, 0)
+                ifid, th, tl, cap, orig = struct.unpack_from(endian + "IIIII", body, 0)
                 if 20 + cap > len(body):
                     st.errors.append(f"EPB caplen exceeds block at {off}")
                 elif ifid >= len(linktypes) or linktypes[ifid] != LINKTYPE_RADIOTAP:
                     st.skipped_non_radiotap += 1
                 else:
-                    p = parse_packet(body[20:20 + cap])
+                    ts = _ts_to_us((th << 32) | tl, denoms[ifid])
+                    p = parse_packet(body[20:20 + cap], ts, orig, seq)
                     if p is None:
                         st.bad_radiotap += 1
                     else:
@@ -193,12 +235,14 @@ def iter_packets(buf: bytes, stats: Optional[ParseStats] = None) -> Iterator[Pac
         elif btype == _SPB:
             if linktypes and linktypes[0] == LINKTYPE_RADIOTAP and len(body) >= 4:
                 orig = struct.unpack_from(endian + "I", body, 0)[0]
-                p = parse_packet(body[4:4 + orig])
+                p = parse_packet(body[4:4 + orig], None, orig, seq)
                 if p is None:
                     st.bad_radiotap += 1
                 else:
                     st.packets += 1
                     yield p
+        if btype in (_EPB, _SPB):
+            seq += 1
         off += blen
     if off != n:
         st.errors.append(f"trailing {n - off} bytes")

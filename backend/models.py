@@ -1,4 +1,4 @@
-from sqlalchemy import Boolean, Column, Index, Integer, String, Float, DateTime, Text
+from sqlalchemy import BigInteger, Boolean, Column, Index, Integer, String, Float, DateTime, Text
 from sqlalchemy.sql import func
 from database import Base
 
@@ -365,7 +365,38 @@ class PcapLoopCycle(Base):
     counts_json = Column(Text, nullable=True)  # JSON {ap_mac: {ap_name, channel, count, recaptured, recapture_count}}
     recaptures_json = Column(Text, nullable=True)  # JSON [{ap_mac, run_id, count}]
     files_kept = Column(Integer, default=0)  # 1 = pcapng を残した（停止した周回）
+    #: 1 = 最新の合格周回の pcapng（ループごとに 1 周回だけ。次の合格周回で上書きして 0 にする。52番）
+    latest_pass_kept = Column(Integer, default=0)
     error = Column(Text, nullable=True)
+
+
+class PcapLoopEvidence(Base):
+    """再起動ループの周回ごと・AP ごとの証拠: 実際に取れたパケット 1 件の中身（52番）。ループと一緒に消える。"""
+    __tablename__ = "pcap_loop_evidence"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    loop_id = Column(String, index=True)
+    cycle_no = Column(Integer)
+    ap_mac = Column(String)
+    ap_name = Column(String, nullable=True)
+    kind = Column(String)  # capture / recapture / beacon_check / none
+    pick = Column(String, nullable=True)  # tx / rx / beacon（選び方）
+    run_id = Column(String, nullable=True)  # パケットを取ったキャプチャ（pcap_runs）
+    ts_us = Column(BigInteger, nullable=True)  # pcapng のタイムスタンプ（UNIX 時刻のマイクロ秒）
+    direction = Column(String, nullable=True)  # tx / rx / unknown
+    frame_kind = Column(String, nullable=True)
+    fc_type = Column(Integer, nullable=True)
+    fc_subtype = Column(Integer, nullable=True)
+    src_mac = Column(String, nullable=True)
+    dst_mac = Column(String, nullable=True)
+    bssid = Column(String, nullable=True)
+    freq_mhz = Column(Integer, nullable=True)
+    channel = Column(Integer, nullable=True)
+    signal_dbm = Column(Integer, nullable=True)
+    retry = Column(Integer, default=0)
+    length = Column(Integer, nullable=True)
+    pkt_index = Column(Integer, nullable=True)
+    listeners = Column(Text, nullable=True)  # JSON [{ap_mac, ap_name}]（ビーコン確認で聞き手になった AP）
 
 
 class FeatureState(Base):

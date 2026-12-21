@@ -26,23 +26,26 @@ def shb(big_endian: bool = False) -> bytes:
     return struct.pack(e + "II", 0x0A0D0D0A, blen) + body + struct.pack(e + "I", blen)
 
 
-def idb(linktype: int = 127, big_endian: bool = False) -> bytes:
+def idb(linktype: int = 127, big_endian: bool = False, tsresol: Optional[int] = None) -> bytes:
     e = ">" if big_endian else "<"
-    opts = struct.pack(e + "HH", 2, 8) + b"radiotap" + struct.pack(e + "HH", 0, 0)
+    opts = struct.pack(e + "HH", 2, 8) + b"radiotap"
+    if tsresol is not None:  # if_tsresol（コード 9）: 1 バイト + 3 バイトのパディング
+        opts += struct.pack(e + "HH", 9, 1) + bytes([tsresol]) + b"\x00\x00\x00"
+    opts += struct.pack(e + "HH", 0, 0)
     body = struct.pack(e + "HHI", linktype, 0, 512) + opts
     blen = 12 + len(body)
     return struct.pack(e + "II", 1, blen) + body + struct.pack(e + "I", blen)
 
 
-def epb(data: bytes, ifid: int = 0, big_endian: bool = False) -> bytes:
+def epb(data: bytes, ifid: int = 0, big_endian: bool = False, ts: int = 0) -> bytes:
     e = ">" if big_endian else "<"
-    body = struct.pack(e + "IIIII", ifid, 0, 0, len(data), len(data)) + _pad4(data)
+    body = struct.pack(e + "IIIII", ifid, (ts >> 32) & 0xFFFFFFFF, ts & 0xFFFFFFFF, len(data), len(data)) + _pad4(data)
     blen = 12 + len(body)
     return struct.pack(e + "II", 6, blen) + body + struct.pack(e + "I", blen)
 
 
 def radiotap(freq: Optional[int], direction: Optional[str] = "rx", marker: bytes = b"\xff\xff",
-             broadcom: bool = True) -> bytes:
+             broadcom: bool = True, signal: Optional[int] = -60) -> bytes:
     """Mist の実ファイルと同じ並び（標準フィールド → Broadcom 名前空間 → Mist 名前空間）。
 
     direction: "rx"（sub_ns=1）/ "tx"（sub_ns=0）/ None（Mist 名前空間なし）
@@ -60,7 +63,8 @@ def radiotap(freq: Optional[int], direction: Optional[str] = "rx", marker: bytes
     fields += b"\x0c"; w0 |= 1 << 2
     if freq is not None:
         pad_to(2); fields += struct.pack("<HH", freq, 0x0140); w0 |= 1 << 3
-    fields += struct.pack("b", -60); w0 |= 1 << 5
+    if signal is not None:
+        fields += struct.pack("b", signal); w0 |= 1 << 5
     fields += struct.pack("b", -95); w0 |= 1 << 6
     fields += b"\x00"; w0 |= 1 << 11
     words = []
@@ -90,12 +94,21 @@ def dot11(ftype: int, subtype: int, a1: str, a2: str, a3: Optional[str] = None, 
 
 
 def frame(freq: Optional[int], ftype: int, subtype: int, a1: str, a2: str, direction: Optional[str] = "rx",
-          retry: bool = False, marker: bytes = b"\xff\xff", broadcom: bool = True) -> bytes:
-    return radiotap(freq, direction, marker, broadcom) + dot11(ftype, subtype, a1, a2, retry=retry)
+          retry: bool = False, marker: bytes = b"\xff\xff", broadcom: bool = True,
+          signal: Optional[int] = -60) -> bytes:
+    return radiotap(freq, direction, marker, broadcom, signal) + dot11(ftype, subtype, a1, a2, retry=retry)
 
 
-def pcapng(frames: list[bytes], big_endian: bool = False) -> bytes:
-    return shb(big_endian) + idb(127, big_endian) + b"".join(epb(f, 0, big_endian) for f in frames)
+#: 既定のタイムスタンプ（マイクロ秒）: 先頭のパケットがこの値、以降は 1 ミリ秒ずつ進む
+TS0 = 1_700_000_000_000_000
+
+
+def pcapng(frames: list[bytes], big_endian: bool = False, tsresol: Optional[int] = None,
+           timestamps: Optional[list[int]] = None) -> bytes:
+    """timestamps は各パケットのタイムスタンプ（tsresol の単位。既定はマイクロ秒）。"""
+    ts = timestamps or [TS0 + i * 1000 for i in range(len(frames))]
+    return shb(big_endian) + idb(127, big_endian, tsresol) + b"".join(
+        epb(f, 0, big_endian, t) for f, t in zip(frames, ts))
 
 
 BCAST = "ffffffffffff"

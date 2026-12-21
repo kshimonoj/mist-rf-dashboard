@@ -13,6 +13,7 @@ import {
   phaseKey, statusKey, stopKey, bootReasonKey, cycleStatusKey, isLoopActive,
   formatDuration, secondsSince, secondsUntil, navBadge, isAlertStop,
   apVerdict, verdictKey, verdictColor, beaconReasonKey, cycleVerdictCounts, AP_VERDICTS, BEACON_REASONS,
+  EVIDENCE_KINDS, EVIDENCE_PICKS, evidenceKindKey, evidencePickKey, formatMac, formatSignal, microSuffix, evidenceOf,
 } from "../src/lib/radioLoop.ts";
 import { ja } from "../src/lib/i18n/ja.ts";
 import { en } from "../src/lib/i18n/en.ts";
@@ -201,4 +202,51 @@ test("画面: 件数の表に判定とビーコン確認の列、周回に静か
   assert.match(src, /rc\.cycles\.beaconFile/);
   assert.match(src, /<LoopExplain \/>/);
   assert.match(src, /<details/);
+});
+
+// ---------------------------------------------------------------------------
+// 合格した判定の証拠（52番）
+// ---------------------------------------------------------------------------
+
+test("証拠: 種類・選び方のコードがバックエンドと一致し、文は ja / en の両方にある", () => {
+  const py = read("../../backend/pcap/evidence.py");
+  for (const k of EVIDENCE_KINDS) assert.match(py, new RegExp(`KIND_\\w+ = "${k}"`), k);
+  for (const k of EVIDENCE_PICKS) assert.match(py, new RegExp(`PICK_\\w+ = "${k}"`), k);
+  const keys = [
+    ...EVIDENCE_KINDS.map(evidenceKindKey), ...EVIDENCE_PICKS.map(evidencePickKey),
+    evidenceKindKey("???"), "rc.ev.title", "rc.ev.none", "rc.ev.notRecorded", "rc.ev.dir.tx", "rc.ev.dir.rx",
+    "rc.ev.dir.unknown", "rc.ev.loading", "rc.ev.retry.yes", "rc.ev.retry.no", "rc.latestPass.download", "rc.latestPass.none",
+  ];
+  for (const k of keys) {
+    assert.ok(ja[k], `ja: ${k}`);
+    assert.ok(en[k], `en: ${k}`);
+  }
+  assert.equal(evidenceKindKey("???"), "rc.ev.kind.unknown");
+  assert.equal(evidencePickKey("???"), null);
+  assert.equal(evidencePickKey(null), null);
+});
+
+test("証拠: MAC・信号強度・時刻の端数の表示", () => {
+  assert.equal(formatMac("5c5b35aabbcc"), "5c:5b:35:aa:bb:cc");
+  assert.equal(formatMac("02f000000001"), "02:f0:00:00:00:01"); // マスク後の値も同じ形
+  assert.equal(formatMac("02:f0:00:00:00:01"), "02:f0:00:00:00:01");
+  assert.equal(formatMac(null), "-");
+  assert.equal(formatSignal(-60), "-60 dBm");
+  assert.equal(formatSignal(null), "-"); // radiotap に無ければ空
+  assert.equal(microSuffix(1_700_000_000_000_005), ".000005");
+  assert.equal(microSuffix(1_700_000_001_123_456), ".123456");
+  assert.equal(microSuffix(null), "");
+  assert.equal(evidenceOf([{ ap_mac: "a" }, { ap_mac: "b", x: 1 }], "b").x, 1);
+  assert.equal(evidenceOf(undefined, "b"), undefined);
+});
+
+test("画面: AP の行を開くと証拠を出し、最新の合格周回の pcapng は DownloadLink（マスク中は無効）を通す", () => {
+  const tab = read("../src/app/components/RadioLoopTab.tsx");
+  assert.match(tab, /<EvidenceView e=\{evidenceOf\(evidenceList, c\.ap_mac\)\}/);
+  assert.match(tab, /aria-expanded=\{isOpen\}/);
+  assert.match(tab, /<DownloadLink href=\{getLatestPassUrl\(loop\.loop_id\)\}/);
+  assert.match(tab, /rc\.ev\.listeners/); // 「静か」の AP には聞き手を添える
+  assert.match(tab, /fetchCycleEvidence\(loopId, cycle\.cycle\)/); // 古い周回の証拠は行を開いたときに取る
+  const api = read("../src/lib/api.ts");
+  assert.match(api, /getLatestPassUrl[\s\S]*?\/latest-pass/);
 });
